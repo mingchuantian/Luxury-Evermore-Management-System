@@ -308,6 +308,50 @@ def _sync_sold_financials(items_view, source_docs) -> Dict[str, int]:
     }
 
 
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _sync_sold_profit(items_view, refreshed_ids) -> Dict[str, int]:
+    """Make SOLD profit agree with the staff-facing numbers: profit = sale price - cost.
+
+    Runs after the sold cost has been derived. A SOLD record is left alone when it
+    already has a numeric SGD profit (worked out earlier), unless it was just copied
+    again from items in this run: then its profit is the real one and must be replaced.
+    """
+    refreshed = set(refreshed_ids)
+    ops = []
+    for doc in items_view.find(
+        {"status": "SOLD", "changed_profit": {"$ne": True}},
+        {"sold_record": 1, "cost": 1, "cost_currency": 1, "profit": 1, "profit_currency": 1},
+    ):
+        already_sgd = (
+            str(doc.get("profit_currency") or "").strip().upper() == "SGD"
+            and _is_number(doc.get("profit"))
+        )
+        if already_sgd and doc["_id"] not in refreshed:
+            continue
+        sales = doc.get("sold_record") or []
+        if not sales:
+            continue
+        sold_price = sales[-1].get("sold_price")
+        cost = doc.get("cost")
+        currency = str(sales[-1].get("sold_currency") or "SGD").strip().upper()
+        cost_currency = str(doc.get("cost_currency") or "").strip().upper()
+        if not _is_number(sold_price) or not _is_number(cost) or cost_currency != currency:
+            continue
+        ops.append(UpdateOne(
+            {"_id": doc["_id"], "status": "SOLD", "changed_profit": {"$ne": True}},
+            {"$set": {
+                "profit": int(round(sold_price - cost)),
+                "profit_currency": currency,
+                "changed_profit": True,
+            }},
+        ))
+    result = items_view.bulk_write(ops, ordered=False) if ops else None
+    return {"sold_profits_recalculated": result.modified_count if result else 0}
+
+
 def maintain_items_view(
     items,
     items_view,
@@ -412,6 +456,9 @@ def maintain_items_view(
         }}],
     )
     sold_financials = _sync_sold_financials(items_view, source_docs)
+    sold_financials.update(_sync_sold_profit(
+        items_view, [doc["_id"] for doc in refreshed_docs]
+    ))
     items_view.update_many({}, {"$unset": {"changed_sold_price": ""}})
     note = items_view.update_many(
         {"changed_note": {"$ne": True}},
@@ -465,6 +512,7 @@ def _summary_message(summary: Dict[str, Any]) -> str:
         f"成本转换 {summary.get('cost_converted', 0)}；"
         f"成交价恢复 {summary.get('sold_prices_restored', 0)}；"
         f"已售成本反推 {summary.get('sold_costs_recalculated', 0)}；"
+        f"已售利润重算 {summary.get('sold_profits_recalculated', 0)}；"
         f"清空备注 {summary.get('notes_cleared', 0)}；"
         f"卖家名修改 {summary.get('seller_names_changed', 0)}"
     )

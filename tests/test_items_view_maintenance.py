@@ -218,3 +218,55 @@ class ItemsViewMaintenanceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SoldProfitTests(unittest.TestCase):
+    """Staff-facing SOLD profit = sale price - (derived) cost, in SGD."""
+
+    def setUp(self):
+        import mongomock
+        self.view = mongomock.MongoClient().db.items_view
+
+    def _sold(self, _id, price, cost, cost_ccy="SGD", **extra):
+        doc = {"_id": _id, "status": "SOLD", "cost": cost, "cost_currency": cost_ccy,
+               "changed_cost": True, "sold_record": [{"sold_price": price, "sold_currency": "SGD"}]}
+        doc.update(extra)
+        self.view.insert_one(doc)
+
+    def test_existing_sgd_profit_is_kept_and_others_are_recalculated(self):
+        self._sold("legacy", 3000, 2700, profit=300, profit_currency="SGD")
+        self._sold("rmb", 3780, 3316, profit=2500, profit_currency="RMB")
+        self._sold("missing", 2880, 2667)
+        self._sold("unconverted", 2880, 15000, cost_ccy="RMB", profit=900, profit_currency="RMB")
+        self.view.insert_one({"_id": "shelf", "status": "ON_SHELF", "cost": 100, "cost_currency": "SGD"})
+
+        result = maintenance._sync_sold_profit(self.view, [])
+
+        self.assertEqual(result["sold_profits_recalculated"], 2)
+        legacy = self.view.find_one({"_id": "legacy"})
+        self.assertEqual((legacy["profit"], legacy["profit_currency"]), (300, "SGD"))
+        self.assertNotIn("changed_profit", legacy)
+        rmb = self.view.find_one({"_id": "rmb"})
+        self.assertEqual((rmb["profit"], rmb["profit_currency"], rmb["changed_profit"]), (464, "SGD", True))
+        self.assertEqual(self.view.find_one({"_id": "missing"})["profit"], 213)
+        # Cost not yet in the sale currency: nothing sensible to subtract, left for a later run.
+        self.assertEqual(self.view.find_one({"_id": "unconverted"})["profit_currency"], "RMB")
+        self.assertNotIn("profit", self.view.find_one({"_id": "shelf"}))
+
+        again = maintenance._sync_sold_profit(self.view, [])
+        self.assertEqual(again["sold_profits_recalculated"], 0)
+
+    def test_freshly_copied_sold_item_replaces_its_real_sgd_profit(self):
+        # Copied from items in this run: an SGD profit here is the real one.
+        self._sold("fresh", 1120, 1000, profit=777, profit_currency="SGD")
+        self._sold("old", 1120, 1000, profit=50, profit_currency="SGD")
+
+        result = maintenance._sync_sold_profit(self.view, ["fresh"])
+
+        self.assertEqual(result["sold_profits_recalculated"], 1)
+        self.assertEqual(self.view.find_one({"_id": "fresh"})["profit"], 120)
+        self.assertEqual(self.view.find_one({"_id": "old"})["profit"], 50)
+
+    def test_summary_mentions_recalculated_profits(self):
+        message = maintenance._summary_message({"sold_profits_recalculated": 7})
+        self.assertIn("已售利润重算 7", message)
