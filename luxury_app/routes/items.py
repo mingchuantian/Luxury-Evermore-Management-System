@@ -853,23 +853,16 @@ def register(app, items, audit_logs=None, inventory_check_sessions=None):
         if it.get("status") != "INBOUND":
             return "invalid status", 400
 
-        data = request.get_json(silent=True) or {}
-        batch = " ".join(str(data.get("batch") or "").split())[:200]
-
         sku = it.get("sku") or ""
         t = now()
         entries = [
             make_change_status(sku=sku, from_status="INBOUND", to_status="REPARING"),
             make_change_detail(sku=sku, target="start_repair_at", from_value=it.get("start_repair_at", ""), to_value=t),
         ]
-        updates = {"status": "REPARING", "start_repair_at": t, "updated_at": t}
-        if batch:
-            # The batch goes into the note; an existing note is kept and the batch added below it.
-            old_note = (it.get("note") or "").strip()
-            new_note = f"{old_note}\n{batch}" if old_note else batch
-            updates["note"] = new_note
-            entries.append(make_change_detail(sku=sku, target="note", from_value=it.get("note", ""), to_value=new_note))
-        items.update_one({"_id": ObjectId(item_id)}, {"$set": updates})
+        items.update_one(
+            {"_id": ObjectId(item_id)},
+            {"$set": {"status": "REPARING", "start_repair_at": t, "updated_at": t}}
+        )
         push_item_audits(items, ObjectId(item_id), entries)
         insert_audit_logs(audit_logs, entries)
         return "", 204
@@ -882,6 +875,9 @@ def register(app, items, audit_logs=None, inventory_check_sessions=None):
         if it.get("status") not in ("INBOUND", "REPARING"):
             return "invalid status", 400
 
+        data = request.get_json(silent=True) or {}
+        batch = " ".join(str(data.get("batch") or "").split())[:200]
+
         sku = it.get("sku") or ""
         from_status = it.get("status") or ""
         t = now()
@@ -889,10 +885,14 @@ def register(app, items, audit_logs=None, inventory_check_sessions=None):
             make_change_status(sku=sku, from_status=from_status, to_status="RECEIVED"),
             make_change_detail(sku=sku, target="received_at", from_value=it.get("received_at", ""), to_value=t),
         ]
-        items.update_one(
-            {"_id": ObjectId(item_id)},
-            {"$set": {"status": "RECEIVED", "received_at": t, "updated_at": t}}
-        )
+        updates = {"status": "RECEIVED", "received_at": t, "updated_at": t}
+        if batch:
+            # The batch goes into the note; an existing note is kept and the batch added below it.
+            old_note = (it.get("note") or "").strip()
+            new_note = f"{old_note}\n{batch}" if old_note else batch
+            updates["note"] = new_note
+            entries.append(make_change_detail(sku=sku, target="note", from_value=it.get("note", ""), to_value=new_note))
+        items.update_one({"_id": ObjectId(item_id)}, {"$set": updates})
         push_item_audits(items, ObjectId(item_id), entries)
         insert_audit_logs(audit_logs, entries)
         return "", 204
