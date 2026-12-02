@@ -279,6 +279,26 @@
   </tr>
   {% endfor %}
 </table>
+<style>
+  #repair-batch-dialog { border: 1px solid #cfcdc7; border-radius: 10px; padding: 18px 20px; width: min(420px, 92vw); }
+  #repair-batch-dialog::backdrop { background: rgba(0,0,0,.35); }
+  #repair-batch-dialog h3 { margin: 0 0 4px; font-size: 16px; }
+  #repair-batch-dialog .muted { margin-bottom: 10px; }
+  #repair-batch-dialog input { width: 100%; box-sizing: border-box; padding: 8px 10px; font-size: 16px; }
+  #repair-batch-dialog .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+</style>
+<dialog id="repair-batch-dialog">
+  <form method="dialog" onsubmit="event.preventDefault(); submitRepairBatch();">
+    <h3>请输入批次信息（批次信息会写入商品备注）</h3>
+    <div class="muted">商品：<span id="repair-batch-sku"></span> · 确认后标记为“到达护理”（使用当前时间）</div>
+    <input id="repair-batch-input" type="text" maxlength="200" autocomplete="off">
+    <div class="dlg-actions">
+      <button type="button" onclick="this.closest('dialog').close()">取消</button>
+      <button type="submit" id="repair-batch-ok">确认</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
     function confirmDelete(itemId, name) {
       if (!confirm(`确认要删除【${name}】吗？`)) return;
@@ -337,19 +357,32 @@
     }
 
     function quickArriveRepair(itemId, sku) {
-      if (!confirm(`确认将【${sku}】标记为“到达护理”？（将使用当前时间）`)) return;
+      const dialog = document.getElementById("repair-batch-dialog");
+      const input = document.getElementById("repair-batch-input");
+      document.getElementById("repair-batch-sku").textContent = sku;
+      input.value = "";
+      dialog.dataset.itemId = itemId;
+      dialog.showModal();
+      input.focus();
+    }
+
+    function submitRepairBatch() {
+      const dialog = document.getElementById("repair-batch-dialog");
+      const ok = document.getElementById("repair-batch-ok");
+      const batch = document.getElementById("repair-batch-input").value.trim();
       const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
-      fetch(`/items/${itemId}/action/quick_arrival_repair`, {
+      ok.disabled = true;
+      fetch(`/items/${dialog.dataset.itemId}/action/quick_arrival_repair`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": csrf,
         },
-        body: JSON.stringify({})
+        body: JSON.stringify({batch})
       }).then(res => {
         if (res.ok) location.reload();
-        else res.text().then(t => alert("操作失败：" + t));
-      }).catch(err => alert("网络错误：" + err));
+        else res.text().then(t => { ok.disabled = false; alert("操作失败：" + t); });
+      }).catch(err => { ok.disabled = false; alert("网络错误：" + err); });
     }
 
     function quickArriveStore(itemId, sku) {
