@@ -1,5 +1,6 @@
 {% extends "layout.html" %}
 {% from "_scanned_in_both.html" import scanned_in_both_table, scanned_in_both_style %}
+{% from "_copy.html" import copy_button %}
 {% block content %}
 <h2>库存列表</h2>
 
@@ -186,6 +187,7 @@
     </td>
     <td class="muted">
       {{ it.sku }}
+      {{ copy_button(it.sku) }}
       {% set w = website.get((it.sku or "")|upper) %}
       {% if w %}
         <div><a class="web-badge web-{{ w.state }}" href="{{ w.admin_url or w.storefront_url }}" target="_blank" rel="noopener noreferrer"
@@ -202,6 +204,7 @@
     <td class="muted">
       {% if it.serial_code %}
         {{ it.serial_code }}
+        {{ copy_button(it.serial_code) }}
       {% else %}
         <button type="button" onclick="addSerialCode('{{ it._id }}', '{{ it.sku }}')">添加编码</button>
       {% endif %}

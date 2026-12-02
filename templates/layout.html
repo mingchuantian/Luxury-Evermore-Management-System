@@ -277,6 +277,14 @@
         max-width: 100% !important;
       }
     }
+    /* One-tap COPY under SKU / serial code */
+    button.copy-btn {
+      display: inline-block; margin-top: 4px; padding: 1px 8px; min-height: 24px;
+      font-size: 11px; line-height: 20px; letter-spacing: .05em; font-weight: 600;
+      border: 1px solid #cfcdc7; border-radius: 4px; background: #fff; color: #52514e; cursor: pointer;
+    }
+    button.copy-btn:hover { background: #f4f3f0; }
+    button.copy-btn.done { border-color: #2e7d32; color: #2e7d32; background: #edf7ee; }
   </style>
 </head>
 <body>
@@ -341,6 +349,37 @@
 
   {% block content %}{% endblock %}
   <script>
+    // COPY buttons: <button class="copy-btn" data-copy="...">. Works on http too (fallback).
+    async function copyText(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        try { await navigator.clipboard.writeText(text); return true; } catch (_) {}
+      }
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed"; area.style.top = "-1000px"; area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select(); area.setSelectionRange(0, text.length);
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (_) {}
+      area.remove();
+      return ok;
+    }
+    document.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-copy]");
+      if (!button) return;
+      event.preventDefault();
+      const ok = await copyText(button.dataset.copy);
+      if (!button.dataset.label) button.dataset.label = button.textContent;
+      button.textContent = ok ? "COPIED" : "FAILED";
+      button.classList.toggle("done", ok);
+      clearTimeout(button._copyTimer);
+      button._copyTimer = setTimeout(() => {
+        button.textContent = button.dataset.label;
+        button.classList.remove("done");
+      }, 1200);
+    });
+
     // Give every data table a local horizontal scroller on narrow screens.
     document.querySelectorAll("table").forEach((table) => {
       if (table.parentElement && table.parentElement.classList.contains("table-scroll")) return;

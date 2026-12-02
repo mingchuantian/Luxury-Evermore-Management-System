@@ -1,0 +1,6 @@
+{# One-tap copy button; the click handler lives in layout.html. #}
+{% macro copy_button(value) -%}
+{%- if value -%}
+<div><button type="button" class="copy-btn" data-copy="{{ value }}" title="{{ value }}">COPY</button></div>
+{%- endif -%}
+{%- endmacro %}

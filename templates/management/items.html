@@ -1,4 +1,5 @@
 {% extends "layout.html" %}
+{% from "_copy.html" import copy_button %}
 {% block content %}
 <h2>Items</h2>
 
@@ -77,8 +78,8 @@
             <img src="{{ item.shopify_details.featured_image|e }}" alt="shopify image" loading="lazy" referrerpolicy="no-referrer">
           {% endif %}
         </td>
-        <td class="muted">{{ item.sku }}</td>
-        <td class="muted">{{ item.serial_code or "-" }}</td>
+        <td class="muted">{{ item.sku }}{{ copy_button(item.sku) }}</td>
+        <td class="muted">{{ item.serial_code or "-" }}{{ copy_button(item.serial_code) }}</td>
         <td>
           {% if item.shopify_sku_exist and item.shopify_details and item.shopify_details.title %}
             <a href="{{ url_for('management_item_detail', item_key=item.sku) }}" target="_blank" rel="noopener noreferrer">{{ item.shopify_details.title }}</a>
@@ -122,8 +123,8 @@
             <img src="{{ item.shopify_details.featured_image|e }}" alt="shopify image" loading="lazy" referrerpolicy="no-referrer">
           {% endif %}
         </td>
-        <td class="muted">{{ item.sku }}</td>
-        <td class="muted">{{ item.serial_code or "-" }}</td>
+        <td class="muted">{{ item.sku }}{{ copy_button(item.sku) }}</td>
+        <td class="muted">{{ item.serial_code or "-" }}{{ copy_button(item.serial_code) }}</td>
         <td>
           {% if item.shopify_sku_exist and item.shopify_details and item.shopify_details.title %}
             {{ item.shopify_details.title }}
