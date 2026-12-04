@@ -1,0 +1,264 @@
+{% extends "layout.html" %}
+{% block content %}
+{% set T = {
+  "title": "Instagram Listing" if english else "Instagram 上新",
+  "intro": "Paste a product link (or the QR short link / SKU). The first photo stays as it is; every other photo gets white bands above and below so the whole set is one portrait shape for an Instagram carousel. Downloads are the Shopify originals: untouched, or saved as lossless PNG when bands are added." if english else "贴入商品链接（或二维码短链接 / SKU）。首图保持原样，其余每张图在上下补白边，整组变成同一个竖版比例，可以直接发 IG 多图帖。下载的都是 Shopify 原图：不用改的原样给你，补了白边的存成无损 PNG，原图每个像素都不变。",
+  "placeholder": "Product link, short link or SKU" if english else "商品链接、二维码短链接或 SKU",
+  "go": "Get photos" if english else "获取图片",
+  "ratio": "Shape" if english else "比例",
+  "auto": "Same as the first photo (recommended)" if english else "跟随首图（推荐）",
+  "r34": "3:4 (tallest)" if english else "3:4（最高）",
+  "r45": "4:5" if english else "4:5",
+  "loading": "Loading from Shopify…" if english else "正在从 Shopify 读取…",
+  "zip": "Download all (.zip)" if english else "全部下载（zip）",
+  "save_all": "Save all to Photos" if english else "全部存到相册",
+  "save": "Save" if english else "存到相册",
+  "download": "Download" if english else "下载",
+  "first": "1st · original" if english else "首图 · 原图",
+  "padded": "white bands added" if english else "已补白边",
+  "unchanged": "already this shape" if english else "比例已符合",
+  "photos": "photos" if english else "张",
+  "preparing": "Preparing" if english else "准备中",
+  "ready": "✓ Ready — tap to save" if english else "✓ 准备好了，点这里保存",
+  "done": "✓ Done" if english else "✓ 完成",
+  "save_tip": "In the menu that opens, choose “Save Images”." if english else "在弹出的菜单里选「存储图像」，图片就进相册了，顺序和这里一致。",
+  "square_note": "The first photo is square or wide, so Instagram would show the carousel as squares. 4:5 is used for the other photos; the first photo is still unchanged." if english else "首图是正方形或横图，IG 多图帖会按首图比例裁剪其它图。这里其余图片按 4:5 补白，首图仍保持原样；如果发帖时被裁，可以把比例改成和首图一致的设置。",
+  "draft": "Not published on the website" if english else "这个商品在网站上不是在售状态",
+  "caption": "IG caption" if english else "IG 文案",
+  "sgd": "Bank transfer price (SGD)" if english else "Bank Transfer Price（新币）",
+  "no_price": "No bank transfer price on the website for this item; type it in to fill the price line." if english else "网站上这件没有填 Bank Transfer Price，请手动输入，价格行会自动生成。",
+  "copy": "Copy caption" if english else "复制文案",
+  "copied": "✓ Copied" if english else "✓ 已复制",
+  "chars": "characters" if english else "字",
+  "too_long": "Instagram allows 2,200 characters at most." if english else "IG 文案最多 2200 字，超出了。",
+  "brand_left": "The title still contains a brand word, please check:" if english else "标题去掉第一个词后仍含品牌词，请检查：",
+  "rates_at": "Rates" if english else "汇率更新于",
+  "price_hint": "Prefilled with the website's bank transfer price; change it and every currency updates." if english else "默认填网站上的 Bank Transfer Price，可以随时改，改了以后各国价格自动重算；文案框里也可以直接改字。",
+  "photos_h": "Photos" if english else "图片",
+} %}
+<style>
+  .ig-page { max-width: 1100px; }
+  .ig-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+  .ig-form input[type=text] { flex: 1 1 360px; min-height: 42px; font-size: 16px; padding: 6px 10px; }
+  .ig-form select, .ig-form button { min-height: 42px; }
+  .ig-msg { margin: 8px 0; font-weight: 600; }
+  .ig-msg.bad { color: #b00020; }
+  .ig-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 12px 0 6px; }
+  .ig-head h3 { margin: 0; font-size: 17px; }
+  .ig-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+  .ig-actions .btn, .ig-actions button { min-height: 42px; }
+  .ig-note { font-size: 13px; color: #52514e; background: #f4f3f0; border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+  .ig-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+  .ig-tile { border: 1px solid #e2e0db; border-radius: 10px; padding: 8px; background: #fafafa; }
+  .ig-frame { background: #e9e7e2; display: flex; align-items: center; justify-content: center; border-radius: 6px; overflow: hidden; }
+  .ig-frame img { display: block; width: 100%; height: auto; box-shadow: 0 0 0 1px #d6d3cc; background: #fff; }
+  .ig-meta { font-size: 12px; color: #6b6a66; margin-top: 6px; line-height: 1.4; }
+  .ig-meta b { color: #222; }
+  .ig-tile .ig-one { margin-top: 6px; width: 100%; min-height: 34px; }
+  .ig-cap { border: 1px solid #e2e0db; border-radius: 10px; padding: 12px; margin: 10px 0 16px; background: #fff; }
+  .ig-cap h4, .ig-photos-h { margin: 0 0 8px; font-size: 15px; }
+  .ig-cap-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .ig-cap-row input { width: 130px; min-height: 38px; font-size: 16px; padding: 4px 8px; }
+  .ig-cap textarea { width: 100%; box-sizing: border-box; min-height: 300px; font: inherit; font-size: 14px; line-height: 1.45; padding: 10px; }
+  .ig-cap .ig-warn { color: #b00020; font-size: 13px; margin: 4px 0; }
+  .ig-cap-foot { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 6px; }
+  .ig-cap-foot button { min-height: 42px; }
+  @media (max-width: 720px) {
+    .ig-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  }
+</style>
+
+<div class="ig-page">
+  <h2>{{ T.title }}</h2>
+  <p class="muted">{{ T.intro }}</p>
+  {% if setup_error %}<div class="ig-msg bad">{{ setup_error }}</div>{% endif %}
+
+  <form class="ig-form" id="ig-form">
+    <input type="text" id="ig-q" placeholder="{{ T.placeholder }}" value="{{ initial_query }}" autocomplete="off" autofocus>
+    <label>{{ T.ratio }}
+      <select id="ig-ratio">
+        <option value="auto">{{ T.auto }}</option>
+        <option value="3:4">{{ T.r34 }}</option>
+        <option value="4:5">{{ T.r45 }}</option>
+      </select>
+    </label>
+    <button type="submit" class="btn">{{ T.go }}</button>
+  </form>
+  <div class="ig-msg" id="ig-msg"></div>
+  <div id="ig-result"></div>
+</div>
+
+<script>
+(() => {
+  const T = {{ T|tojson }};
+  const form = document.getElementById("ig-form");
+  const input = document.getElementById("ig-q");
+  const ratioSelect = document.getElementById("ig-ratio");
+  const msg = document.getElementById("ig-msg");
+  const result = document.getElementById("ig-result");
+  const CAN_SHARE = (() => {
+    try { return !!(navigator.canShare && navigator.canShare({files: [new File(["x"], "x.jpg", {type: "image/jpeg"})]})); }
+    catch (_) { return false; }
+  })();
+  const TOUCH = window.matchMedia ? matchMedia("(pointer: coarse)").matches : false;
+  const BATCH = 10;   // lossless PNGs are big: keep each share small enough for the phone
+  let current = null;
+
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  function say(text, bad) { msg.textContent = text || ""; msg.classList.toggle("bad", !!bad); }
+
+  async function lookup() {
+    const q = input.value.trim();
+    if (!q) return;
+    say(T.loading);
+    result.innerHTML = "";
+    const params = new URLSearchParams({q, ratio: ratioSelect.value});
+    history.replaceState(null, "", `?q=${encodeURIComponent(q)}`);
+    try {
+      const response = await fetch(`/ig-images/lookup?${params}`);
+      const data = await response.json().catch(() => ({ok: false, message: `HTTP ${response.status}`}));
+      if (!data.ok) { say(data.message || "Error", true); return; }
+      say("");
+      current = data;
+      draw(data);
+    } catch (error) { say(String(error), true); }
+  }
+
+  function draw(data) {
+    const p = data.product;
+    const slides = data.slides;
+    let html = `<div class="ig-head"><h3>${esc(p.title)}</h3>
+      <span class="muted">${esc(p.sku || p.handle)} · ${slides.length} ${T.photos} · ${esc(data.ratio)}</span></div>`;
+    if (p.status && p.status !== "ACTIVE") html += `<div class="ig-note">${esc(T.draft)}（${esc(p.status)}）</div>`;
+    if (ratioSelect.value === "auto" && data.first_square_or_wide) html += `<div class="ig-note">${esc(T.square_note)}</div>`;
+    html += `<div class="ig-actions">`;
+    if (CAN_SHARE) html += `<button type="button" class="btn" id="ig-save-all">${T.save_all}</button>`;
+    if (!TOUCH || !CAN_SHARE) html += `<a class="btn" href="${data.zip}">${T.zip}</a>`;
+    html += `</div>`;
+    html += captionHtml(data.caption);
+    html += `<h4 class="ig-photos-h">${T.photos_h}</h4>`;
+    if (CAN_SHARE) html += `<div class="ig-note">${esc(T.save_tip)}</div>`;
+    html += `<div class="ig-grid">${slides.map(s => `
+      <div class="ig-tile">
+        <div class="ig-frame"><img src="${s.preview}" alt="" loading="lazy"></div>
+        <div class="ig-meta"><b>${s.index + 1}</b> · ${s.index === 0 ? T.first : (s.padded ? T.padded : T.unchanged)}<br>
+          ${s.out_width && s.out_height ? `${s.out_width}×${s.out_height}` : ""}</div>
+        ${CAN_SHARE
+          ? `<button type="button" class="ig-one" data-one="${s.index}">${T.save}</button>`
+          : `<a class="ig-one btn" href="${s.full}&download=1">${T.download}</a>`}
+      </div>`).join("")}</div>`;
+    result.innerHTML = html;
+    wireCaption(data.caption);
+    const all = document.getElementById("ig-save-all");
+    if (all) attachSaver(all, slides);
+    result.querySelectorAll("[data-one]").forEach(button => attachSaver(button, [slides[Number(button.dataset.one)]]));
+  }
+
+  // ---- IG caption: same maths as the website price calculator.
+  const roundTen = v => Math.round(v / 10) * 10;
+  function priceLine(cap, sgd) {
+    if (!cap.rates || !(sgd > 0)) return "";
+    return cap.currencies.map(c => `${c} ${c === "SGD" ? roundTen(sgd) : roundTen(sgd * cap.rates[c] * cap.markup)}`).join(" | ");
+  }
+  function captionText(cap, sgd, title) {
+    return [priceLine(cap, sgd), title, cap.header, cap.description, cap.footer]
+      .map(b => (b || "").trim()).filter(Boolean).join("\n\n");
+  }
+  function captionHtml(cap) {
+    let html = `<div class="ig-cap"><h4>${T.caption}</h4>
+      <div class="ig-cap-row"><label>${T.sgd} <input type="number" id="ig-sgd" min="0" step="10" value="${cap.price ?? ""}"></label>
+        <span class="muted" style="font-size:12px;">${esc(T.price_hint)}</span></div>`;
+    if (cap.brand_words && cap.brand_words.length) html += `<div class="ig-warn">${esc(T.brand_left)} ${esc(cap.brand_words.join(", "))}</div>`;
+    if (cap.price == null) html += `<div class="ig-warn">${esc(T.no_price)}</div>`;
+    if (cap.rates_error) html += `<div class="ig-warn">${esc(cap.rates_error)}</div>`;
+    html += `<textarea id="ig-caption" spellcheck="false"></textarea>
+      <div class="ig-cap-foot"><button type="button" class="btn" id="ig-copy">${T.copy}</button>
+        <span class="muted" id="ig-count"></span>
+        ${cap.rates_updated ? `<span class="muted" style="font-size:12px;">${T.rates_at} ${esc(cap.rates_updated)}</span>` : ""}</div></div>`;
+    return html;
+  }
+  function wireCaption(cap) {
+    const sgd = document.getElementById("ig-sgd");
+    const box = document.getElementById("ig-caption");
+    const count = document.getElementById("ig-count");
+    const copy = document.getElementById("ig-copy");
+    let title = cap.title;
+    let lastPrices = priceLine(cap, Number(sgd.value));
+    const counted = () => {
+      const n = [...box.value].length;
+      count.textContent = `${n} ${T.chars}` + (n > 2200 ? ` · ${T.too_long}` : "");
+      count.style.color = n > 2200 ? "#b00020" : "";
+    };
+    box.value = captionText(cap, Number(sgd.value), title);
+    counted();
+    box.addEventListener("input", counted);
+    sgd.addEventListener("input", () => {
+      // Only the price line changes; anything typed in the box is kept.
+      const next = priceLine(cap, Number(sgd.value));
+      if (lastPrices && box.value.startsWith(lastPrices)) {
+        box.value = next + box.value.slice(lastPrices.length);
+        if (!next) box.value = box.value.replace(/^\n+/, "");
+      }
+      else if (!lastPrices && next) box.value = next + "\n\n" + box.value;
+      lastPrices = next;
+      counted();
+    });
+    copy.addEventListener("click", async () => {
+      const ok = await window.copyText(box.value);
+      copy.textContent = ok ? T.copied : "FAILED";
+      setTimeout(() => { copy.textContent = T.copy; }, 1500);
+    });
+  }
+
+  // Save to Photos through the share menu. Files are fetched first; if the phone
+  // then says the tap is too old, the button turns into "ready" and the next tap opens the menu.
+  async function fetchFiles(list, onStep) {
+    const out = [];
+    for (const slide of list) {
+      const response = await fetch(slide.full);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const blob = await response.blob();
+      const type = blob.type === "image/png" ? "image/png" : "image/jpeg";
+      out.push(new File([blob], slide.name.replace(/\.(jpg|png)$/, type === "image/png" ? ".png" : ".jpg"), {type}));
+      onStep(out.length);
+    }
+    return out;
+  }
+
+  function attachSaver(button, slides) {
+    const idle = button.textContent;
+    const batches = [];
+    for (let i = 0; i < slides.length; i += BATCH) batches.push(slides.slice(i, i + BATCH));
+    let index = 0, ready = null, busy = false;
+    const tag = () => batches.length > 1 ? ` (${index + 1}/${batches.length})` : "";
+    async function share() {
+      const files = ready;
+      try {
+        await navigator.share({files});
+        ready = null;
+        index += 1;
+        if (index < batches.length) button.textContent = `${idle} (${index + 1}/${batches.length})`;
+        else { index = 0; button.textContent = T.done; setTimeout(() => { if (!ready && !busy) button.textContent = idle; }, 4000); }
+      } catch (error) {
+        if (error.name === "NotAllowedError" || error.name === "AbortError") { button.textContent = T.ready + tag(); return; }
+        ready = null; button.textContent = idle; alert(error.message);
+      }
+    }
+    button.addEventListener("click", async () => {
+      if (busy) return;
+      if (ready) { await share(); return; }
+      const batch = batches[index];
+      busy = true; button.disabled = true;
+      try { ready = await fetchFiles(batch, n => { button.textContent = `${T.preparing} ${n}/${batch.length}${tag()}`; }); }
+      catch (error) { button.textContent = idle; alert(error.message); return; }
+      finally { busy = false; button.disabled = false; }
+      await share();
+    });
+  }
+
+  form.addEventListener("submit", event => { event.preventDefault(); lookup(); });
+  ratioSelect.addEventListener("change", () => { if (input.value.trim()) lookup(); });
+  if (input.value.trim()) lookup();
+})();
+</script>
+{% endblock %}
