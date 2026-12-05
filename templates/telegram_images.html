@@ -28,6 +28,11 @@
   .tg-preview-grid figure { margin: 0; }
   .tg-preview-grid img { width: 100%; border-radius: 8px; display: block; background: #eee; }
   .tg-preview-grid figcaption { font-size: 12px; color: #6b6a66; margin-top: 4px; }
+  .tg-nudge { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-top: 6px; }
+  .tg-nudge button { min-height: 36px; padding: 0; font-size: 16px; border-radius: 6px; }
+  .tg-nudge button[data-reset] { font-size: 12px; }
+  .tg-preview-grid figure img { transition: opacity .15s; }
+  .tg-preview-grid figure img.loading { opacity: .5; }
   @media (max-width: 720px) {
     .tg-grid, .tg-preview-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
   }
@@ -50,6 +55,7 @@
 
   <section class="tg-preview" id="tg-preview" hidden>
     <h3>预览（按选择的顺序）</h3>
+    <p class="muted" style="margin-top:-6px;">价格压到包的话，用每张图下面的 ↑ ↓ ← → 挪一下（每次 30 像素），下载和存相册都会按挪过的位置生成。</p>
     <div class="tg-preview-grid" id="tg-preview-grid"></div>
   </section>
 
@@ -81,6 +87,9 @@
 
   let products = [], rates = null, markup = 1.015, next = null;
   const price = {};        // product id -> SGD typed / prefilled
+  const shift = {};        // product id -> [right, down] in px of a 1080-wide photo
+  const STEP = 30;
+  const shiftOf = id => shift[id] || [0, 0];
   const order = [];        // selected product ids, in the order they were picked
 
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -125,6 +134,7 @@
       </div>`;
     }).join("");
     update();
+    if (!previewBox.hidden) drawPreview();
   }
 
   function selected() { return order.map(id => products.find(p => p.id === id)).filter(p => p && usable(p)); }
@@ -137,7 +147,7 @@
     saveButton.disabled = !list.length || !rates;
     zipLink.hidden = TOUCH && CAN_SHARE;
     zipLink.toggleAttribute("aria-disabled", !list.length);
-    zipLink.href = list.length && rates ? `/telegram-images/zip?sel=${list.map(p => `${p.id}:${Number(price[p.id])}`).join(",")}` : "javascript:void(0)";
+    zipLink.href = list.length && rates ? `/telegram-images/zip?sel=${list.map(p => `${p.id}:${Number(price[p.id])}:${shiftOf(p.id).join(":")}`).join(",")}` : "javascript:void(0)";
     note.textContent = CAN_SHARE ? "存到相册：在弹出的菜单里选「存储图像」" : "";
     resetSaver();
   }
@@ -175,14 +185,53 @@
   document.getElementById("tg-none").addEventListener("click", () => { order.length = 0; draw(); });
   more.addEventListener("click", () => next && load(next));
 
-  const urlFor = (p, i, extra) => `/telegram-images/img/${p.id}?sgd=${Number(price[p.id])}&n=${i + 1}${extra || ""}`;
+  const urlFor = (p, i, extra) => {
+    const [dx, dy] = shiftOf(p.id);
+    return `/telegram-images/img/${p.id}?sgd=${Number(price[p.id])}&n=${i + 1}&dx=${dx}&dy=${dy}${extra || ""}`;
+  };
+
+  function drawPreview() {
+    const list = selected();
+    previewBox.hidden = !list.length;
+    previewGrid.innerHTML = list.map((p, i) => `<figure data-fig="${p.id}"><img src="${urlFor(p, i, "&w=540")}" alt="" loading="lazy">
+      <figcaption>${i + 1}. ${esc(p.sku || p.title)}</figcaption>
+      <div class="tg-nudge">
+        <button type="button" class="lm-btn" data-move="0,-1" title="上移">↑</button>
+        <button type="button" class="lm-btn" data-move="0,1" title="下移">↓</button>
+        <button type="button" class="lm-btn" data-move="-1,0" title="左移">←</button>
+        <button type="button" class="lm-btn" data-move="1,0" title="右移">→</button>
+        <button type="button" class="lm-btn" data-reset title="回到默认位置">复位</button>
+      </div></figure>`).join("");
+  }
 
   showButton.addEventListener("click", () => {
-    const list = selected();
-    previewBox.hidden = false;
-    previewGrid.innerHTML = list.map((p, i) => `<figure><img src="${urlFor(p, i, "&w=540")}" alt="" loading="lazy">
-      <figcaption>${i + 1}. ${esc(p.sku || p.title)}</figcaption></figure>`).join("");
+    drawPreview();
     previewBox.scrollIntoView({behavior: "smooth"});
+  });
+
+  const nudgeTimers = {};
+  previewGrid.addEventListener("click", event => {
+    const button = event.target.closest("[data-move], [data-reset]");
+    if (!button) return;
+    const fig = button.closest("[data-fig]");
+    const id = fig.dataset.fig;
+    if (button.hasAttribute("data-reset")) shift[id] = [0, 0];
+    else {
+      const [mx, my] = button.dataset.move.split(",").map(Number);
+      const [dx, dy] = shiftOf(id);
+      shift[id] = [dx + mx * STEP, dy + my * STEP];
+    }
+    update();
+    // Re-render after a short pause, so several taps become one request.
+    const img = fig.querySelector("img");
+    img.classList.add("loading");
+    clearTimeout(nudgeTimers[id]);
+    nudgeTimers[id] = setTimeout(() => {
+      const list = selected();
+      const index = list.findIndex(p => p.id === id);
+      img.onload = () => img.classList.remove("loading");
+      img.src = urlFor(list[index], index, "&w=540");
+    }, 350);
   });
 
   // Save to Photos through the share menu, in batches of 10. Files are fetched first;

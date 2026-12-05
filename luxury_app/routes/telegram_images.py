@@ -81,7 +81,8 @@ def register(app):
         width = request.args.get("w", type=int)
         if width:
             width = max(200, min(width, 900))
-        data, ext = tg.render(ig.fetch_bytes(product["image"]), lines, preview_width=width)
+        shift = (tg.clamp_shift(request.args.get("dx")), tg.clamp_shift(request.args.get("dy")))
+        data, ext = tg.render(ig.fetch_bytes(product["image"]), lines, preview_width=width, shift=shift)
         index = max(0, request.args.get("n", 1, type=int) - 1)
         response = Response(data, mimetype="image/png" if ext == "png" else "image/jpeg")
         disposition = "attachment" if request.args.get("download") else "inline"
@@ -93,16 +94,19 @@ def register(app):
     @require_roles(ROLE_ADMIN, ROLE_STAFF)
     @_guard
     def telegram_images_zip():
-        """?sel=<product id>:<SGD>,<product id>:<SGD>,… in the order wanted."""
+        """?sel=<product id>:<SGD>[:<right>:<down>],… in the order wanted."""
         rates = ig.get_rates()["rates"]
         entries = []
         for part in (request.args.get("sel") or "").split(",")[:MAX_ITEMS]:
-            pid, _, sgd = part.partition(":")
-            if not pid.strip():
+            fields = part.split(":")
+            pid = fields[0].strip()
+            if not pid:
                 continue
-            product = tg.get_product(pid.strip())
+            product = tg.get_product(pid)
+            shift = (tg.clamp_shift(fields[2] if len(fields) > 2 else 0),
+                     tg.clamp_shift(fields[3] if len(fields) > 3 else 0))
             if product["image"]:
-                entries.append((product, tg.prices(_sgd(sgd), rates)))
+                entries.append((product, tg.prices(_sgd(fields[1] if len(fields) > 1 else ""), rates), shift))
         if not entries:
             raise ig.IgImageError("没有选中商品")
         response = Response(stream_with_context(tg.zip_stream(entries)), mimetype="application/zip")

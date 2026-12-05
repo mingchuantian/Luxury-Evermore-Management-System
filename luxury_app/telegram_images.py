@@ -150,8 +150,22 @@ def prices(sgd: float, rates: Dict[str, float]) -> List[str]:
     return lines
 
 
-def render(data: bytes, lines: List[str], preview_width: Optional[int] = None) -> Tuple[bytes, str]:
-    """Draw the price lines on the photo. Full size: lossless PNG; preview: small JPEG."""
+MAX_SHIFT = 1000      # px on a 1080-wide photo
+
+
+def clamp_shift(value) -> int:
+    try:
+        return max(-MAX_SHIFT, min(MAX_SHIFT, int(float(value))))
+    except (TypeError, ValueError):
+        return 0
+
+
+def render(data: bytes, lines: List[str], preview_width: Optional[int] = None,
+           shift: Tuple[int, int] = (0, 0)) -> Tuple[bytes, str]:
+    """Draw the price lines on the photo. Full size: lossless PNG; preview: small JPEG.
+
+    shift = (right, down) in pixels of a 1080-wide photo, from the hand-tuned spot.
+    """
     from PIL import Image, ImageDraw, ImageFont
     image, _, icc = ig._open(data)
     if preview_width and image.width > preview_width:
@@ -160,9 +174,10 @@ def render(data: bytes, lines: List[str], preview_width: Optional[int] = None) -
     cap = CAP_HEIGHT * width
     font = ImageFont.truetype(FONT_PATH, max(8, round(cap * FONT_PER_CAP)))
     draw = ImageDraw.Draw(image)
-    x = CENTER_X * width
+    unit = width / REF_WIDTH
+    x = CENTER_X * width + shift[0] * unit
     for index, text in enumerate(lines):
-        baseline = FIRST_TOP * height + cap + index * LINE_PITCH * width
+        baseline = FIRST_TOP * height + shift[1] * unit + cap + index * LINE_PITCH * width
         draw.text((x, baseline), text, font=font, fill=TEXT_COLOR, anchor="ms")
     if preview_width:
         return ig._jpeg(image, icc), "jpg"
@@ -175,13 +190,13 @@ def file_name(index: int, product: Dict[str, Any]) -> str:
     return f"{index + 1:02d}_{base}.png"
 
 
-def zip_stream(entries: List[Tuple[Dict[str, Any], List[str]]], fetch=None) -> Iterator[bytes]:
+def zip_stream(entries: List[Tuple[Dict[str, Any], List[str], Tuple[int, int]]], fetch=None) -> Iterator[bytes]:
     from .media_store import _ZipSink
     fetch = fetch or ig.fetch_bytes
     sink = _ZipSink()
     with zipfile.ZipFile(sink, mode="w", compression=zipfile.ZIP_STORED) as archive:
-        for index, (product, lines) in enumerate(entries):
-            data, _ = render(fetch(product["image"]), lines)
+        for index, (product, lines, shift) in enumerate(entries):
+            data, _ = render(fetch(product["image"]), lines, shift=shift)
             archive.writestr(zipfile.ZipInfo(file_name(index, product), date_time=time.localtime()[:6]), data)
             yield sink.take()
     yield sink.take()

@@ -70,6 +70,12 @@ class RenderTests(unittest.TestCase):
         outside = result.crop((0, 0, 1080, 230))
         self.assertEqual(outside.tobytes(), source.crop((0, 0, 1080, 230)).tobytes())
 
+        moved, _ = tg.render(buf.getvalue(), tg.prices(3250, RATES), shift=(-60, -120))
+        moved_box = ImageChops.difference(source, Image.open(io.BytesIO(moved)).convert("RGB")).getbbox()
+        self.assertEqual((moved_box[0] - box[0], moved_box[1] - box[1]), (-60, -120))
+        self.assertEqual(tg.clamp_shift("abc"), 0)
+        self.assertEqual(tg.clamp_shift("-99999"), -tg.MAX_SHIFT)
+
 
 @unittest.skipIf(Image is None, "Pillow not installed")
 class RouteTests(unittest.TestCase):
@@ -109,7 +115,11 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(Image.open(io.BytesIO(one.data)).size, (1080, 1350))
         self.assertEqual(self.client.get("/telegram-images/img/1?sgd=0").status_code, 404)
 
-        archive = zipfile.ZipFile(io.BytesIO(self.client.get("/telegram-images/zip?sel=2:3000,1:3250").data))
+        plain = self.client.get("/telegram-images/img/1?sgd=3250").data
+        nudged = self.client.get("/telegram-images/img/1?sgd=3250&dx=-30&dy=-60").data
+        self.assertNotEqual(plain, nudged)
+        archive = zipfile.ZipFile(io.BytesIO(self.client.get("/telegram-images/zip?sel=2:3000,1:3250:-30:-60").data))
+        self.assertEqual(archive.read("02_ABCDEF1.png"), nudged)
         self.assertEqual(archive.namelist(), ["01_ZZZZZZ2.png", "02_ABCDEF1.png"])
 
     def test_management_cannot_open_it(self):
