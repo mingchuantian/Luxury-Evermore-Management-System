@@ -310,6 +310,7 @@
         <a href="/media/batch-model">批量上身图</a>
         <a href="/shopify/files/bulk-upload">批量图传Shopify</a>
         <a href="/ig-images">Instagram 上新</a>
+        <a href="/telegram-images">生成 Telegram 图</a>
         <a href="{{ url_for('item_new_buyin_form') }}">新增收货</a>
         <a href="{{ url_for('item_new_consignment_form') }}">新增寄卖</a>
         <span class="muted">当前：{{ session.get("username") }}（{{ session.get("role") }}）</span>
@@ -323,6 +324,7 @@
         <a href="/inventory-check">盘查库存</a>
         <a href="/shopify/files/bulk-upload">批量图传Shopify</a>
         <a href="/ig-images">Instagram 上新</a>
+        <a href="/telegram-images">生成 Telegram 图</a>
         {% if session.get("role") == "Admin" %}
           <a href="/shopify-stock">Shopify库存更新{% if shopify_stock_alert_count %} <span id="shopify-stock-nav-count" style="color:#b00020; font-weight:700;">({{ shopify_stock_alert_count }})</span>{% endif %}</a>
           <a href="/url-redirects">URL重定向管理</a>

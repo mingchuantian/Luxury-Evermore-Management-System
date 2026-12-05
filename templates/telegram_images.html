@@ -1,0 +1,230 @@
+{% extends "layout.html" %}
+{% block content %}
+<style>
+  .tg-page { max-width: 1200px; }
+  .tg-msg { margin: 8px 0; font-weight: 600; }
+  .tg-msg.bad { color: #b00020; }
+  .tg-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+  .tg-toolbar .btn, .tg-toolbar button { min-height: 38px; }
+  .tg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+  .tg-card { position: relative; border: 2px solid #e2e0db; border-radius: 12px; padding: 8px; background: #fff; cursor: pointer; }
+  .tg-card.on { border-color: #111; box-shadow: 0 0 0 2px #111 inset; }
+  .tg-card.off { opacity: .55; }
+  .tg-card img { display: block; width: 100%; aspect-ratio: 4 / 5; object-fit: cover; border-radius: 8px; background: #eee; }
+  .tg-check { position: absolute; left: 14px; top: 14px; width: 30px; height: 30px; border-radius: 50%; background: rgba(255,255,255,.92);
+              border: 2px solid #111; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 15px; }
+  .tg-card.on .tg-check { background: #111; color: #fff; }
+  .tg-title { font-size: 13px; line-height: 1.35; margin: 8px 0 4px; min-height: 35px; }
+  .tg-sku { font-size: 12px; color: #6b6a66; }
+  .tg-price { display: flex; gap: 6px; align-items: center; margin-top: 6px; font-size: 13px; }
+  .tg-price input { width: 100px; min-height: 34px; font-size: 15px; padding: 2px 6px; }
+  .tg-conv { font-size: 12px; color: #52514e; margin-top: 4px; }
+  .tg-badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #fff3d6; color: #8a5a00; margin: 2px 4px 0 0; }
+  .tg-sticky { position: sticky; bottom: 0; z-index: 5; background: rgba(255,255,255,.96); border-top: 1px solid #e2e0db;
+               padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .tg-sticky button, .tg-sticky .btn { min-height: 46px; font-size: 15px; padding: 0 18px; }
+  .tg-preview { margin: 18px 0; }
+  .tg-preview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+  .tg-preview-grid figure { margin: 0; }
+  .tg-preview-grid img { width: 100%; border-radius: 8px; display: block; background: #eee; }
+  .tg-preview-grid figcaption { font-size: 12px; color: #6b6a66; margin-top: 4px; }
+  @media (max-width: 720px) {
+    .tg-grid, .tg-preview-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  }
+</style>
+
+<div class="tg-page">
+  <h2>生成 Telegram 图</h2>
+  <p class="muted">列出 Shopify「Available Items」里最靠前的商品（和网站上的顺序一致）。选好商品后，系统会下载每件的首图原图，在图上加上 SGD / USD / EUR 价格，存成无损 PNG。
+    价格默认是网站上的 Bank Transfer Price，可以改；USD 和 EUR 与网站价格计算器算法一致（汇率 × 1.015，取整到 10）。</p>
+  {% if setup_error %}<div class="tg-msg bad">{{ setup_error }}</div>{% endif %}
+  <div class="tg-msg" id="tg-msg">正在从 Shopify 读取…</div>
+
+  <div class="tg-toolbar">
+    <button type="button" class="lm-btn btn" id="tg-all">全选（有价格的）</button>
+    <button type="button" class="lm-btn btn" id="tg-none">全不选</button>
+    <span class="muted" id="tg-count"></span>
+  </div>
+  <div class="tg-grid" id="tg-grid"></div>
+  <div class="tg-toolbar"><button type="button" class="lm-btn btn" id="tg-more" hidden>再加载 20 件</button></div>
+
+  <section class="tg-preview" id="tg-preview" hidden>
+    <h3>预览（按选择的顺序）</h3>
+    <div class="tg-preview-grid" id="tg-preview-grid"></div>
+  </section>
+
+  <div class="tg-sticky">
+    <button type="button" class="btn" id="tg-show" disabled>预览选中的</button>
+    <button type="button" class="btn" id="tg-save" hidden disabled>全部存到相册</button>
+    <a class="btn" id="tg-zip" hidden>全部下载（zip）</a>
+    <span class="muted" id="tg-note"></span>
+  </div>
+</div>
+
+<script>
+(() => {
+  const grid = document.getElementById("tg-grid");
+  const msg = document.getElementById("tg-msg");
+  const count = document.getElementById("tg-count");
+  const more = document.getElementById("tg-more");
+  const showButton = document.getElementById("tg-show");
+  const saveButton = document.getElementById("tg-save");
+  const zipLink = document.getElementById("tg-zip");
+  const note = document.getElementById("tg-note");
+  const previewBox = document.getElementById("tg-preview");
+  const previewGrid = document.getElementById("tg-preview-grid");
+  const CAN_SHARE = (() => {
+    try { return !!(navigator.canShare && navigator.canShare({files: [new File(["x"], "x.png", {type: "image/png"})]})); }
+    catch (_) { return false; }
+  })();
+  const TOUCH = window.matchMedia ? matchMedia("(pointer: coarse)").matches : false;
+
+  let products = [], rates = null, markup = 1.015, next = null;
+  const price = {};        // product id -> SGD typed / prefilled
+  const order = [];        // selected product ids, in the order they were picked
+
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  const roundTen = v => Math.round(v / 10) * 10;
+  const conv = sgd => rates && sgd > 0 ? `USD ${roundTen(sgd * rates.USD * markup)} · EUR ${roundTen(sgd * rates.EUR * markup)}` : "";
+
+  async function load(after) {
+    more.disabled = true;
+    try {
+      const response = await fetch(`/telegram-images/list${after ? `?after=${encodeURIComponent(after)}` : ""}`);
+      const data = await response.json().catch(() => ({ok: false, message: `HTTP ${response.status}`}));
+      if (!data.ok) { msg.textContent = data.message; msg.classList.add("bad"); return; }
+      rates = data.rates; markup = data.markup; next = data.next;
+      data.products.forEach(p => { if (!(p.id in price)) price[p.id] = p.price || ""; });
+      products = products.concat(data.products);
+      msg.textContent = data.rates_error || `「${data.collection}」最靠前的 ${products.length} 件`;
+      msg.classList.toggle("bad", !!data.rates_error);
+      more.hidden = !next;
+      draw();
+    } catch (error) { msg.textContent = String(error); msg.classList.add("bad"); }
+    finally { more.disabled = false; }
+  }
+
+  function usable(p) { return p.image && Number(price[p.id]) > 0; }
+
+  function draw() {
+    grid.innerHTML = products.map(p => {
+      const at = order.indexOf(p.id);
+      const badges = [];
+      if (p.status && p.status !== "ACTIVE") badges.push(p.status);
+      if (p.inventory === 0) badges.push("库存 0");
+      if (!p.price) badges.push("网站上没有 Bank Transfer Price");
+      if (!p.image) badges.push("没有首图");
+      return `<div class="tg-card ${at >= 0 ? "on" : ""} ${usable(p) ? "" : "off"}" data-id="${p.id}">
+        <img src="${esc(p.thumb)}" alt="" loading="lazy">
+        <div class="tg-check">${at >= 0 ? at + 1 : ""}</div>
+        <div class="tg-title">${esc(p.title)}</div>
+        <div class="tg-sku">${esc(p.sku)}</div>
+        ${badges.map(b => `<span class="tg-badge">${esc(b)}</span>`).join("")}
+        <div class="tg-price">SGD <input type="number" min="0" step="10" data-price="${p.id}" value="${esc(price[p.id])}"></div>
+        <div class="tg-conv" data-conv="${p.id}">${conv(Number(price[p.id]))}</div>
+      </div>`;
+    }).join("");
+    update();
+  }
+
+  function selected() { return order.map(id => products.find(p => p.id === id)).filter(p => p && usable(p)); }
+
+  function update() {
+    const list = selected();
+    count.textContent = `已选 ${list.length} 件`;
+    showButton.disabled = !list.length || !rates;
+    saveButton.hidden = !CAN_SHARE;
+    saveButton.disabled = !list.length || !rates;
+    zipLink.hidden = TOUCH && CAN_SHARE;
+    zipLink.toggleAttribute("aria-disabled", !list.length);
+    zipLink.href = list.length && rates ? `/telegram-images/zip?sel=${list.map(p => `${p.id}:${Number(price[p.id])}`).join(",")}` : "javascript:void(0)";
+    note.textContent = CAN_SHARE ? "存到相册：在弹出的菜单里选「存储图像」" : "";
+    resetSaver();
+  }
+
+  function toggle(id) {
+    const p = products.find(x => x.id === id);
+    if (!p) return;
+    const at = order.indexOf(id);
+    if (at >= 0) order.splice(at, 1);
+    else if (usable(p)) order.push(id);
+    draw();
+  }
+
+  grid.addEventListener("click", event => {
+    if (event.target.closest("input")) return;
+    const card = event.target.closest("[data-id]");
+    if (card) toggle(card.dataset.id);
+  });
+  grid.addEventListener("input", event => {
+    const input = event.target.closest("[data-price]");
+    if (!input) return;
+    price[input.dataset.price] = input.value;
+    const out = grid.querySelector(`[data-conv="${input.dataset.price}"]`);
+    if (out) out.textContent = conv(Number(input.value));
+    const card = input.closest(".tg-card");
+    const p = products.find(x => x.id === input.dataset.price);
+    card.classList.toggle("off", !usable(p));
+    if (!usable(p)) { const at = order.indexOf(p.id); if (at >= 0) { order.splice(at, 1); draw(); return; } }
+    update();
+  });
+  document.getElementById("tg-all").addEventListener("click", () => {
+    products.forEach(p => { if (usable(p) && !order.includes(p.id)) order.push(p.id); });
+    draw();
+  });
+  document.getElementById("tg-none").addEventListener("click", () => { order.length = 0; draw(); });
+  more.addEventListener("click", () => next && load(next));
+
+  const urlFor = (p, i, extra) => `/telegram-images/img/${p.id}?sgd=${Number(price[p.id])}&n=${i + 1}${extra || ""}`;
+
+  showButton.addEventListener("click", () => {
+    const list = selected();
+    previewBox.hidden = false;
+    previewGrid.innerHTML = list.map((p, i) => `<figure><img src="${urlFor(p, i, "&w=540")}" alt="" loading="lazy">
+      <figcaption>${i + 1}. ${esc(p.sku || p.title)}</figcaption></figure>`).join("");
+    previewBox.scrollIntoView({behavior: "smooth"});
+  });
+
+  // Save to Photos through the share menu, in batches of 10. Files are fetched first;
+  // if the phone then says the tap is too old, the next tap opens the menu straight away.
+  let ready = null, batchIndex = 0, busy = false;
+  function resetSaver() { ready = null; batchIndex = 0; if (!busy) saveButton.textContent = "全部存到相册"; }
+  async function share() {
+    try {
+      await navigator.share({files: ready});
+      ready = null;
+      batchIndex += 1;
+      const total = Math.ceil(selected().length / 10);
+      saveButton.textContent = batchIndex < total ? `继续保存第 ${batchIndex + 1}/${total} 批` : "✓ 完成";
+      if (batchIndex >= total) batchIndex = 0;
+    } catch (error) {
+      if (error.name === "NotAllowedError" || error.name === "AbortError") { saveButton.textContent = `✓ 准备好了，点这里保存 ${ready.length} 张`; return; }
+      ready = null; saveButton.textContent = "全部存到相册"; alert(error.message);
+    }
+  }
+  saveButton.addEventListener("click", async () => {
+    if (busy) return;
+    if (ready) { await share(); return; }
+    const list = selected();
+    const batch = list.slice(batchIndex * 10, batchIndex * 10 + 10);
+    if (!batch.length) { batchIndex = 0; return; }
+    busy = true; saveButton.disabled = true;
+    try {
+      const files = [];
+      for (const [k, p] of batch.entries()) {
+        saveButton.textContent = `准备中 ${k + 1}/${batch.length}`;
+        const i = batchIndex * 10 + k;
+        const response = await fetch(urlFor(p, i));
+        if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || `HTTP ${response.status}`);
+        files.push(new File([await response.blob()], `${String(i + 1).padStart(2, "0")}_${p.sku || p.id}.png`, {type: "image/png"}));
+      }
+      ready = files;
+    } catch (error) { saveButton.textContent = "全部存到相册"; alert(error.message); return; }
+    finally { busy = false; saveButton.disabled = false; }
+    await share();
+  });
+
+  load();
+})();
+</script>
+{% endblock %}
