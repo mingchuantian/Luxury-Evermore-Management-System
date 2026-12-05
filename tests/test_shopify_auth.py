@@ -443,3 +443,15 @@ class ShopifyAuthenticationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AdminLinkTests(unittest.TestCase):
+    def test_admin_product_url(self):
+        from luxury_app import shopify_maintenance as sm
+        with patch.object(sm, "SHOP", "71eaf7.myshopify.com"):
+            self.assertEqual(sm.admin_product_url("gid://shopify/Product/15727113273568"),
+                             "https://admin.shopify.com/store/71eaf7/products/15727113273568")
+            self.assertEqual(sm.admin_product_url("15727113273568"),
+                             "https://admin.shopify.com/store/71eaf7/products/15727113273568")
+            self.assertEqual(sm.admin_product_url(None), "")
+            self.assertEqual(sm.admin_product_url("gid://shopify/Product/abc"), "")

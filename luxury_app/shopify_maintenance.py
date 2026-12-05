@@ -72,6 +72,17 @@ TOKEN = (os.getenv("SHOPIFY_ADMIN_ACCESS_TOKEN") or "").strip()
 API_VERSION = (os.getenv("SHOPIFY_API_VERSION") or "2026-07").strip()
 STOREFRONT_BASE = (os.getenv("SHOPIFY_STOREFRONT_BASE_URL") or "").strip() or None
 STATUS_FILTER = (os.getenv("SHOPIFY_STATUS_FILTER") or "").strip()
+
+
+def admin_product_url(product_id) -> str:
+    """Link to the product in the Shopify admin (admin.shopify.com/store/<store>/products/<id>)."""
+    numeric = str(product_id or "").rsplit("/", 1)[-1].strip()
+    if not numeric.isdigit():
+        return ""
+    store = (SHOP or "").split(".", 1)[0]
+    if not store:
+        return ""
+    return f"https://admin.shopify.com/store/{store}/products/{numeric}"
 SLEEP_SECONDS = _env_float("SHOPIFY_SYNC_REQUEST_DELAY_SECONDS", 0.15)
 SYNC_INTERVAL_HOURS = _env_float("SHOPIFY_SYNC_INTERVAL_HOURS", 1.0, minimum=0.05)
 SYNC_ENABLED = _env_bool("SHOPIFY_SYNC_ENABLED", True)

@@ -40,7 +40,10 @@
       {% endif %}
       <div style="flex:1;">
         <div style="font-weight:700; margin-bottom:6px;">Shopify</div>
-        {% if item.shopify_details and item.shopify_details.url %}
+        {% set admin_url = shopify_admin_url(item.shopify_details.product_id) if (item.shopify_details and shopify_admin_url is defined) else "" %}
+        {% if admin_url %}
+          <div class="muted">Shopify 后台：<a href="{{ admin_url|e }}" target="_blank" rel="noopener noreferrer">{{ admin_url }}</a></div>
+        {% elif item.shopify_details and item.shopify_details.url %}
           <div class="muted">网站 url：<a href="{{ item.shopify_details.url|e }}" target="_blank" rel="noopener noreferrer">{{ item.shopify_details.url }}</a></div>
         {% endif %}
         {% if item.shopify_details and item.shopify_details.title %}

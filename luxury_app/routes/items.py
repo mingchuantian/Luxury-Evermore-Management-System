@@ -153,6 +153,7 @@ def _sorted_page(items, filt, sort, skip, limit):
     return [by_id[i] for i in page_ids if i in by_id]
 
 def register(app, items, audit_logs=None, inventory_check_sessions=None):
+    app.jinja_env.globals.setdefault("shopify_admin_url", shopify_maintenance.admin_product_url)
     def _dt8_date_str(value) -> str:
         """
         Format a datetime (aware/naive/iso str) as YYYY-MM-DD in UTC+8.
