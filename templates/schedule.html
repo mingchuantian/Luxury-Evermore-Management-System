@@ -55,6 +55,24 @@
     .names { display: grid; gap: 8px; margin-top: 10px; }
     .names button { min-height: 48px; border-radius: 10px; border: 1px solid #cfcdc7; background: #fff; font-size: 17px; cursor: pointer; }
     .hint { font-size: 13px; color: #6b6a66; }
+    .thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .thumbs .ph { position: relative; width: 64px; height: 64px; border-radius: 8px; overflow: hidden; background: #eceae4; }
+    .thumbs .ph img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
+    .thumbs .more { width: 64px; height: 64px; border-radius: 8px; background: #eceae4; display: flex; align-items: center;
+                    justify-content: center; font-weight: 700; color: #52514e; }
+    .form-photos .ph { width: 84px; height: 84px; }
+    .form-photos .ph button { position: absolute; right: 3px; top: 3px; width: 26px; height: 26px; border-radius: 50%; border: 0;
+                              background: rgba(0,0,0,.65); color: #fff; font-size: 16px; line-height: 26px; padding: 0; cursor: pointer; }
+    .form-photos .ph.pending::after { content: "new"; position: absolute; left: 4px; bottom: 4px; font-size: 11px;
+                                       background: #111; color: #fff; padding: 0 5px; border-radius: 4px; }
+    .add-photos { display: inline-flex; align-items: center; justify-content: center; width: 84px; height: 84px; border-radius: 8px;
+                  border: 2px dashed #cfcdc7; color: #52514e; font-size: 13px; text-align: center; cursor: pointer; font-weight: 600; }
+    .viewer { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.94); display: flex; flex-direction: column; }
+    .viewer[hidden] { display: none; }
+    .viewer img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+    .viewer .bar { display: flex; gap: 10px; justify-content: center; padding: 10px 10px calc(12px + env(safe-area-inset-bottom)); }
+    .viewer .bar a, .viewer .bar button { color: #fff; background: #2a2a2a; border: 1px solid #444; border-radius: 10px; padding: 10px 16px;
+                                          font-size: 15px; text-decoration: none; cursor: pointer; }
   </style>
 </head>
 <body>
@@ -90,6 +108,10 @@
     </select>
     <input name="host_other" maxlength="60" placeholder="Who will host?" hidden style="margin-top:8px;">
     <label>Notes</label><textarea name="notes" maxlength="2000" placeholder="Anything else"></textarea>
+    <div id="photos-wrap">
+      <label>Photos <span class="hint" style="font-weight:400;">(WhatsApp screenshots, bags…)</span></label>
+      <div class="thumbs form-photos" id="form-photos"></div>
+    </div>
     <div id="status-wrap" hidden>
       <label>Status</label>
       <select name="status"><option value="booked">Booked</option><option value="cancelled">Cancelled</option></select>
@@ -103,7 +125,7 @@
       <button type="button" class="danger" id="cancel-appt">Cancel appointment</button>
       <button type="button" class="danger" id="delete">Delete</button>
     </div>
-    <p class="hint">Everyone gets a phone notification when an appointment is added, changed, cancelled or deleted.</p>
+    <p class="hint">Everyone gets a phone notification when an appointment is added, changed, cancelled or deleted, and when photos are added or removed. New photos are uploaded when you tap Save.</p>
   </form>
 </div>
 
@@ -121,6 +143,12 @@
   </div>
 </div>
 
+<div class="viewer" id="viewer" hidden>
+  <img alt="" id="viewer-img">
+  <div class="bar"><a id="viewer-original" href="#" target="_blank" rel="noopener noreferrer">Original</a>
+    <button type="button" id="viewer-close">Close</button></div>
+</div>
+
 <script>
 (() => {
   const BASE = `/schedule/{{ token }}`;
@@ -129,7 +157,8 @@
   const formBg = document.getElementById("form-bg");
   const form = document.getElementById("form");
   const nameBg = document.getElementById("name-bg");
-  let tab = "upcoming", items = [];
+  let tab = "upcoming", items = [], photosEnabled = true, lastSignature = "";
+  let editing = null, pending = [];      // the appointment being edited, photos chosen but not uploaded yet
 
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const store = {get: k => { try { return localStorage.getItem(k) || ""; } catch (_) { return ""; } },
@@ -177,9 +206,81 @@
 
   async function load() {
     try {
-      items = (await api(`/list${tab === "past" ? "?past=1" : ""}`)).items;
-      draw();
-    } catch (error) { list.innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
+      const data = await api(`/list${tab === "past" ? "?past=1" : ""}`);
+      items = data.items;
+      photosEnabled = data.photos_enabled;
+      // Photo links are re-signed on every load; only redraw when something really changed.
+      const signature = tab + JSON.stringify(items.map(a => Object.assign({}, a, {photos: a.photos.map(p => p.key)})));
+      if (signature !== lastSignature) { lastSignature = signature; draw(); }
+    } catch (error) { list.innerHTML = `<div class="empty">${esc(error.message)}</div>`; lastSignature = ""; }
+  }
+
+  // ------------------------------------------------------------ photos
+  const viewer = document.getElementById("viewer");
+  function view(photo) {
+    document.getElementById("viewer-img").src = photo.preview;
+    document.getElementById("viewer-original").href = photo.original;
+    viewer.hidden = false;
+  }
+  document.getElementById("viewer-close").addEventListener("click", () => { viewer.hidden = true; });
+  document.getElementById("viewer-img").addEventListener("click", () => { viewer.hidden = true; });
+
+  function drawFormPhotos() {
+    const box = document.getElementById("form-photos");
+    document.getElementById("photos-wrap").hidden = !photosEnabled;
+    const saved = editing ? editing.photos : [];
+    box.innerHTML = saved.map((p, i) => `<div class="ph"><img src="${esc(p.thumb)}" alt="" data-view-saved="${i}">
+        <button type="button" data-drop-saved="${esc(p.key)}" aria-label="Remove">×</button></div>`).join("")
+      + pending.map((p, i) => `<div class="ph pending"><img src="${p.url}" alt="">
+        <button type="button" data-drop-pending="${i}" aria-label="Remove">×</button></div>`).join("")
+      + `<label class="add-photos">＋ Add<br>photos<input type="file" accept="image/*" multiple hidden id="photo-input"></label>`;
+  }
+
+  document.getElementById("form-photos").addEventListener("change", e => {
+    if (e.target.id !== "photo-input") return;
+    for (const file of e.target.files) pending.push({file, url: URL.createObjectURL(file)});
+    drawFormPhotos();
+  });
+  document.getElementById("form-photos").addEventListener("click", async e => {
+    const dropPending = e.target.closest("[data-drop-pending]");
+    if (dropPending) {
+      const [gone] = pending.splice(Number(dropPending.dataset.dropPending), 1);
+      URL.revokeObjectURL(gone.url);
+      drawFormPhotos();
+      return;
+    }
+    const savedImg = e.target.closest("[data-view-saved]");
+    if (savedImg) { view(editing.photos[Number(savedImg.dataset.viewSaved)]); return; }
+    const dropSaved = e.target.closest("[data-drop-saved]");
+    if (dropSaved && confirm("Remove this photo? Everyone will be notified.")) {
+      try {
+        await api("/photo-delete", {id: editing.id, key: dropSaved.dataset.dropSaved, by: me});
+        editing.photos = editing.photos.filter(p => p.key !== dropSaved.dataset.dropSaved);
+        drawFormPhotos();
+        load();
+      } catch (error) { document.getElementById("form-err").textContent = error.message; }
+    }
+  });
+
+  async function uploadPending(id, button) {
+    // Each uploaded photo leaves the pending list at once, so a retry never uploads it twice.
+    let done = 0;
+    const total = pending.length;
+    while (pending.length) {
+      const p = pending[0], i = done;
+      button.textContent = `Uploading photo ${i + 1}/${total}…`;
+      const plan = await api("/photo-url", {id, name: p.file.name, type: p.file.type, size: p.file.size});
+      let ok = false;
+      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+        try { ok = (await fetch(plan.url, {method: "PUT", headers: plan.headers, body: p.file})).ok; } catch (_) {}
+      }
+      if (!ok) throw new Error(`Photo ${i + 1} could not be uploaded. Please try again.`);
+      await api("/photo-done", {id, key: plan.key, by: me});
+      URL.revokeObjectURL(p.url);
+      pending.shift();
+      done += 1;
+    }
+    if (done) await api("/photos-added", {id, count: done, by: me});
   }
 
   function draw() {
@@ -197,6 +298,9 @@
         <div><div class="who">${esc(a.customer || "(no name)")}</div>
           ${a.host_label ? `<span class="badge">Host: ${esc(a.host_label)}</span>` : ""}
           ${lines.map(l => `<div class="line">${l}</div>`).join("")}
+          ${a.photos.length ? `<div class="thumbs">${a.photos.slice(0, 4).map((p, i) =>
+              `<div class="ph"><img src="${esc(p.thumb)}" alt="" loading="lazy" data-view="${a.id}:${i}"></div>`).join("")}${
+              a.photos.length > 4 ? `<div class="more">+${a.photos.length - 4}</div>` : ""}</div>` : ""}
           ${a.updated_at ? `<div class="meta">Last change${a.updated_by ? ` by ${esc(a.updated_by)}` : ""} · ${esc(a.updated_at)}</div>` : ""}</div>
       </div>`;
     }
@@ -215,6 +319,10 @@
       if (form.elements[field]) form.elements[field].value = a ? (a[field] ?? "") : "";
     }
     if (!a) form.elements.status.value = "booked";
+    editing = a ? Object.assign({}, a, {photos: a.photos.slice()}) : null;
+    pending.forEach(p => URL.revokeObjectURL(p.url));
+    pending = [];
+    drawFormPhotos();
     syncHost();
     formBg.hidden = false;
   }
@@ -228,11 +336,18 @@
     const button = document.getElementById("save");
     button.disabled = true;
     try {
-      await api("/save", body);
+      const saved = await api("/save", body);
+      form.elements.id.value = saved.item.id;          // a retry after a failed upload edits, not duplicates
+      editing = editing || Object.assign({}, saved.item);
+      if (pending.length) await uploadPending(saved.item.id, button);
       closeForm();
       await load();
-    } catch (error) { document.getElementById("form-err").textContent = error.message; }
-    finally { button.disabled = false; }
+    } catch (error) {
+      document.getElementById("form-err").textContent = error.message;
+      drawFormPhotos();
+      await load();
+    }
+    finally { button.disabled = false; button.textContent = "Save"; }
   }
 
   form.addEventListener("submit", e => { e.preventDefault(); submit(); });
@@ -248,6 +363,13 @@
   });
   document.getElementById("add").addEventListener("click", () => openForm(null));
   list.addEventListener("click", e => {
+    const thumb = e.target.closest("[data-view]");
+    if (thumb) {
+      const [id, i] = thumb.dataset.view.split(":");
+      const a = items.find(x => x.id === id);
+      if (a) view(a.photos[Number(i)]);
+      return;
+    }
     const card = e.target.closest("[data-id]");
     if (card) openForm(items.find(a => a.id === card.dataset.id));
   });

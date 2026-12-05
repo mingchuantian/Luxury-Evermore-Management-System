@@ -185,7 +185,7 @@ def by_of(payload: Dict[str, Any]) -> str:
     return " ".join(str(payload.get("by") or "").split())[:TEXT_LIMITS["by"]]
 
 
-def public(doc: Dict[str, Any]) -> Dict[str, Any]:
+def public(doc: Dict[str, Any], store=None) -> Dict[str, Any]:
     local = to_sgt(doc["starts_at"])
     out = {k: doc.get(k, "") for k in FIELDS}
     out.update({
@@ -199,11 +199,12 @@ def public(doc: Dict[str, Any]) -> Dict[str, Any]:
         "updated_by": doc.get("updated_by", ""),
         "updated_at": nice_time(doc["updated_at"]) if doc.get("updated_at") else "",
         "created_by": doc.get("created_by", ""),
+        "photos": photo_links(store, doc),
     })
     return out
 
 
-def list_appointments(coll, past: bool = False, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+def list_appointments(coll, past: bool = False, now: Optional[datetime] = None, store=None) -> List[Dict[str, Any]]:
     now = now or utc_now()
     # "Upcoming" keeps today's earlier appointments on screen until the day is over.
     start_of_today = datetime.combine(to_sgt(now).date(), datetime.min.time()).replace(tzinfo=SGT)
@@ -212,7 +213,7 @@ def list_appointments(coll, past: bool = False, now: Optional[datetime] = None) 
         cursor = coll.find({"kind": KIND, "starts_at": {"$lt": cut}}).sort("starts_at", -1).limit(200)
     else:
         cursor = coll.find({"kind": KIND, "starts_at": {"$gte": cut}}).sort("starts_at", 1)
-    return [public(doc) for doc in cursor]
+    return [public(doc, store) for doc in cursor]
 
 
 def create(coll, payload: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -266,9 +267,15 @@ def update(coll, appointment_id: str, payload: Dict[str, Any], now: Optional[dat
     return public(new)
 
 
-def delete(coll, appointment_id: str, by: str = "") -> None:
+def delete(coll, appointment_id: str, by: str = "", store=None) -> None:
     old = _get(coll, appointment_id)
     coll.delete_one({"_id": old["_id"]})
+    if store is not None:
+        for photo in old.get("photos") or []:
+            try:
+                store.delete(photo["key"])
+            except Exception:  # noqa: BLE001 - the appointment is gone either way
+                logger.warning("Deleting appointment photo failed: %s", photo.get("key"), exc_info=True)
     was = "" if old.get("status", "booked") == "booked" else "\n(It was already cancelled.)"
     notify(f"Appointment DELETED{_by(by)}", describe(old) + was, tags="wastebasket,calendar")
 
@@ -282,6 +289,84 @@ def _get(coll, appointment_id: str) -> Dict[str, Any]:
     if not doc:
         raise AppointmentError("Appointment not found (it may have been deleted).")
     return doc
+
+
+# ------------------------------------------------------------------ photos
+# Stored in OSS next to the item photos: item-media/_appointments/<appointment id>/…
+# (the RAM policy already allows item-media/*). The appointment keeps the list of keys.
+MAX_PHOTOS = 30
+MAX_PHOTO_BYTES = 24 * 1024 * 1024        # one signed upload, no multipart needed
+PHOTO_EXTS = (".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif")
+
+
+def photo_prefix(appointment_id: str) -> str:
+    from .media_store import media_prefix
+    return f"{media_prefix()}_appointments/{appointment_id}/"
+
+
+def photo_links(store, doc: Dict[str, Any]) -> List[Dict[str, str]]:
+    if store is None:
+        return []
+    from .media_store import PREVIEW_PROCESS, THUMB_PROCESS
+    out = []
+    for photo in doc.get("photos") or []:
+        try:
+            out.append({"key": photo["key"], "thumb": store.get_url(photo["key"], THUMB_PROCESS),
+                        "preview": store.get_url(photo["key"], PREVIEW_PROCESS), "original": store.get_url(photo["key"]),
+                        "by": photo.get("by", "")})
+        except Exception:  # noqa: BLE001
+            logger.warning("Signing appointment photo failed", exc_info=True)
+    return out
+
+
+def plan_photo(coll, store, appointment_id: str, name: str, content_type: str, size: int) -> Dict[str, Any]:
+    import os.path
+    import secrets as _secrets
+    from .media_store import safe_filename
+    doc = _get(coll, appointment_id)
+    content_type = (content_type or "").strip().lower() or "application/octet-stream"
+    ext = os.path.splitext(name or "")[1].lower()
+    if not (content_type.startswith("image/") or ext in PHOTO_EXTS):
+        raise AppointmentError("Only photos can be added.")
+    if not size or size > MAX_PHOTO_BYTES:
+        raise AppointmentError("This photo is too big (24 MB at most).")
+    if len(doc.get("photos") or []) >= MAX_PHOTOS:
+        raise AppointmentError(f"An appointment can have {MAX_PHOTOS} photos at most.")
+    stamp = to_sgt(utc_now()).strftime("%Y%m%d-%H%M%S")
+    key = f"{photo_prefix(str(doc['_id']))}{stamp}-{_secrets.token_hex(3)}-{safe_filename(name, content_type)}"
+    return {"key": key, "url": store.put_url(key, content_type), "headers": {"Content-Type": content_type}}
+
+
+def add_photo(coll, store, appointment_id: str, key: str, by: str = "", now: Optional[datetime] = None) -> None:
+    now = now or utc_now()
+    doc = _get(coll, appointment_id)
+    if not key.startswith(photo_prefix(str(doc["_id"]))) or "/" in key[len(photo_prefix(str(doc["_id"]))):]:
+        raise AppointmentError("Unknown photo.")
+    if not store.exists(key):
+        raise AppointmentError("The photo did not finish uploading.")
+    coll.update_one({"_id": doc["_id"], "photos.key": {"$ne": key}},
+                    {"$push": {"photos": {"key": key, "at": now, "by": by}},
+                     "$set": {"updated_at": now, "updated_by": by}})
+
+
+def photos_added(coll, appointment_id: str, count: int, by: str = "") -> None:
+    doc = _get(coll, appointment_id)
+    if count > 0:
+        notify(f"📷 {count} photo{'s' if count != 1 else ''} added{_by(by)}", describe(doc), tags="camera")
+
+
+def remove_photo(coll, store, appointment_id: str, key: str, by: str = "", now: Optional[datetime] = None) -> None:
+    now = now or utc_now()
+    doc = _get(coll, appointment_id)
+    if not any(p.get("key") == key for p in doc.get("photos") or []):
+        raise AppointmentError("Photo not found.")
+    coll.update_one({"_id": doc["_id"]}, {"$pull": {"photos": {"key": key}},
+                                         "$set": {"updated_at": now, "updated_by": by}})
+    try:
+        store.delete(key)
+    except Exception:  # noqa: BLE001
+        logger.warning("Deleting appointment photo failed: %s", key, exc_info=True)
+    notify(f"🗑 Photo removed{_by(by)}", describe(doc), tags="camera")
 
 
 # --------------------------------------------------------------- reminders

@@ -165,6 +165,62 @@ class ReminderTests(Base):
         self.assertEqual(self.sent, [])
 
 
+class FakeStore:
+    def __init__(self):
+        self.objects, self.deleted = {}, []
+
+    def put_url(self, key, content_type):
+        return f"https://oss.test/{key}?put"
+
+    def get_url(self, key, process=None):
+        return f"https://oss.test/{key}?p={process or ''}"
+
+    def exists(self, key):
+        return key in self.objects
+
+    def delete(self, key):
+        self.deleted.append(key)
+        self.objects.pop(key, None)
+
+    def configuration_error(self):
+        return None
+
+
+class PhotoTests(Base):
+    def test_add_list_remove_and_delete_with_appointment(self):
+        store = FakeStore()
+        item = self.add()
+        plan = ap.plan_photo(self.coll, store, item["id"], "WhatsApp 1.PNG", "image/png", 300_000)
+        self.assertTrue(plan["key"].startswith(f"item-media/_appointments/{item['id']}/"))
+        self.assertTrue(plan["key"].endswith(".png"))
+        with self.assertRaises(ap.AppointmentError):          # not uploaded yet
+            ap.add_photo(self.coll, store, item["id"], plan["key"])
+        store.objects[plan["key"]] = b"x"
+        ap.add_photo(self.coll, store, item["id"], plan["key"], by="Yen")
+        ap.add_photo(self.coll, store, item["id"], plan["key"], by="Yen")     # same photo twice: kept once
+        with self.assertRaises(ap.AppointmentError):          # someone else's folder
+            ap.add_photo(self.coll, store, item["id"], "item-media/ABC/model/x.jpg")
+        ap.photos_added(self.coll, item["id"], 1, by="Yen")
+        self.assertEqual(self.sent[-1][0], "📷 1 photo added by Yen")
+        listed = ap.list_appointments(self.coll, now=utc("2026-12-06 10:00"), store=store)[0]
+        self.assertEqual(len(listed["photos"]), 1)
+        self.assertIn("image/resize", listed["photos"][0]["thumb"])
+        self.assertEqual(listed["updated_by"], "Yen")
+        for bad in [("a.pdf", "application/pdf", 10), ("big.jpg", "image/jpeg", 50_000_000)]:
+            with self.assertRaises(ap.AppointmentError):
+                ap.plan_photo(self.coll, store, item["id"], *bad)
+
+        ap.remove_photo(self.coll, store, item["id"], plan["key"], by="Miffy")
+        self.assertEqual(self.sent[-1][0], "🗑 Photo removed by Miffy")
+        self.assertEqual(store.deleted, [plan["key"]])
+
+        second = ap.plan_photo(self.coll, store, item["id"], "bag.jpg", "image/jpeg", 1000)["key"]
+        store.objects[second] = b"y"
+        ap.add_photo(self.coll, store, item["id"], second)
+        ap.delete(self.coll, item["id"], store=store)
+        self.assertIn(second, store.deleted)
+
+
 class RouteTests(Base):
     def setUp(self):
         super().setUp()

@@ -9,6 +9,7 @@ import logging
 from flask import abort, jsonify, redirect, render_template, request, url_for
 
 from .. import appointments as ap
+from .. import media_store
 from ..auth import ROLE_ADMIN, require_roles
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,14 @@ def register(app, appointments):
     def _error(message, status=400):
         return _private(jsonify({"ok": False, "message": message})), status
 
+    def _store():
+        """Photo storage (OSS); None when it is not set up."""
+        try:
+            store = media_store.get_store()
+            return None if store.configuration_error() else store
+        except Exception:  # noqa: BLE001
+            return None
+
     # ------------------------------------------------------------ shared page
     @app.get("/schedule/<token>")
     def schedule_page(token):
@@ -40,7 +49,9 @@ def register(app, appointments):
     def schedule_list(token):
         _check(token)
         past = request.args.get("past") == "1"
-        return _private(jsonify({"ok": True, "items": ap.list_appointments(appointments, past=past)}))
+        store = _store()
+        return _private(jsonify({"ok": True, "items": ap.list_appointments(appointments, past=past, store=store),
+                                 "photos_enabled": store is not None}))
 
     @app.post("/schedule/<token>/save")
     def schedule_save(token):
@@ -60,7 +71,57 @@ def register(app, appointments):
         _check(token)
         payload = request.get_json(silent=True) or {}
         try:
-            ap.delete(appointments, str(payload.get("id") or ""), by=ap.by_of(payload))
+            ap.delete(appointments, str(payload.get("id") or ""), by=ap.by_of(payload), store=_store())
+        except ap.AppointmentError as exc:
+            return _error(str(exc))
+        return _private(jsonify({"ok": True}))
+
+    @app.post("/schedule/<token>/photo-url")
+    def schedule_photo_url(token):
+        _check(token)
+        store = _store()
+        if store is None:
+            return _error("Photo storage is not set up.", 503)
+        body = request.get_json(silent=True) or {}
+        try:
+            plan = ap.plan_photo(appointments, store, str(body.get("id") or ""), str(body.get("name") or ""),
+                                 str(body.get("type") or ""), int(body.get("size") or 0))
+        except ap.AppointmentError as exc:
+            return _error(str(exc))
+        return _private(jsonify({"ok": True, **plan}))
+
+    @app.post("/schedule/<token>/photo-done")
+    def schedule_photo_done(token):
+        _check(token)
+        store = _store()
+        if store is None:
+            return _error("Photo storage is not set up.", 503)
+        body = request.get_json(silent=True) or {}
+        try:
+            ap.add_photo(appointments, store, str(body.get("id") or ""), str(body.get("key") or ""), by=ap.by_of(body))
+        except ap.AppointmentError as exc:
+            return _error(str(exc))
+        return _private(jsonify({"ok": True}))
+
+    @app.post("/schedule/<token>/photos-added")
+    def schedule_photos_added(token):
+        _check(token)
+        body = request.get_json(silent=True) or {}
+        try:
+            ap.photos_added(appointments, str(body.get("id") or ""), int(body.get("count") or 0), by=ap.by_of(body))
+        except (ap.AppointmentError, ValueError) as exc:
+            return _error(str(exc))
+        return _private(jsonify({"ok": True}))
+
+    @app.post("/schedule/<token>/photo-delete")
+    def schedule_photo_delete(token):
+        _check(token)
+        store = _store()
+        if store is None:
+            return _error("Photo storage is not set up.", 503)
+        body = request.get_json(silent=True) or {}
+        try:
+            ap.remove_photo(appointments, store, str(body.get("id") or ""), str(body.get("key") or ""), by=ap.by_of(body))
         except ap.AppointmentError as exc:
             return _error(str(exc))
         return _private(jsonify({"ok": True}))
