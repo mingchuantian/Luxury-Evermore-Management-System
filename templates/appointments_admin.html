@@ -1,0 +1,38 @@
+{% extends "layout.html" %}
+{% block content %}
+<div style="max-width: 760px;">
+  <h2>客人预约（Appointments）</h2>
+  <p class="muted">共享日程表通过下面这个链接打开，不需要登录。页面是英文的，你和员工都可以新增、修改、取消、删除预约；每次改动、每晚 10 点的第二天安排、每个预约前 2 小时和 30 分钟都会推送到 ntfy。</p>
+
+  <h3>分享链接</h3>
+  <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+    <input type="text" readonly value="{{ link }}" id="schedule-link" style="flex:1 1 420px; min-height:40px; font-size:14px;" onclick="this.select()">
+    <button type="button" class="btn" data-copy="{{ link }}">COPY</button>
+    <a class="btn" href="{{ link }}" target="_blank" rel="noopener noreferrer">打开日程表</a>
+  </div>
+  <p class="muted" style="font-size:13px;">知道这个链接的人都能看到并修改预约，请只发给需要的人。在手机上打开后，可以用 Safari 的“分享 → 添加到主屏幕”，以后一点就开。</p>
+
+  <form method="post" action="/appointments/new-link" onsubmit="return confirm('换一个新链接？旧链接会立刻失效，大家需要用新链接重新打开。');">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button type="submit" class="btn">换一个新链接（旧链接立即失效）</button>
+  </form>
+
+  <h3 style="margin-top:24px;">推送</h3>
+  {% if ntfy_ready %}
+    <p>已设置 ntfy。<button type="button" class="btn" id="test-ntfy">发一条测试推送</button> <span id="test-result" class="muted"></span></p>
+  {% else %}
+    <p style="color:#b00020;">还没设置推送：在服务器 <code>.env</code> 里加一行 <code>APPOINTMENT_NTFY_URL=ntfy.sh/你的频道名</code>，然后重启。</p>
+  {% endif %}
+</div>
+<script>
+  const test = document.getElementById("test-ntfy");
+  if (test) test.addEventListener("click", async () => {
+    const out = document.getElementById("test-result");
+    out.textContent = "发送中…";
+    const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
+    const r = await fetch("/appointments/test-notification", {method: "POST", headers: {"X-CSRF-Token": csrf}});
+    const data = await r.json().catch(() => ({}));
+    out.textContent = data.ok ? "已发送，看看手机有没有收到" : (data.message || "发送失败");
+  });
+</script>
+{% endblock %}

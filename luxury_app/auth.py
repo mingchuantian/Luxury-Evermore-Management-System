@@ -45,7 +45,8 @@ def current_user(users_coll):
 def require_login(app, users_coll, idle_minutes: int = 20):
     """
     Global login guard + idle timeout.
-    Exempt routes: /login, /logout, /setup, /favicon.ico and static.
+    Exempt routes: /login, /logout, /setup, /favicon.ico, static and the
+    shared schedule (/schedule/<secret token>, checked by its own routes).
     """
     idle_delta = timedelta(minutes=idle_minutes)
 
@@ -57,6 +58,9 @@ def require_login(app, users_coll, idle_minutes: int = 20):
         if path.startswith("/static/") or path == "/favicon.ico":
             return None
         if path.startswith("/login") or path.startswith("/logout") or path.startswith("/setup"):
+            return None
+        # Shared appointment schedule: the secret token in the link is checked by the route itself.
+        if path.startswith("/schedule/"):
             return None
         # Require session
         if not session.get("user_id"):

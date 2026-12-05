@@ -325,6 +325,7 @@
         <a href="/shopify/files/bulk-upload">批量图传Shopify</a>
         <a href="/ig-images">Instagram 上新</a>
         <a href="/telegram-images">生成 Telegram 图</a>
+        {% if session.get("role") == "Admin" %}<a href="/appointments">客人预约</a>{% endif %}
         {% if session.get("role") == "Admin" %}
           <a href="/shopify-stock">Shopify库存更新{% if shopify_stock_alert_count %} <span id="shopify-stock-nav-count" style="color:#b00020; font-weight:700;">({{ shopify_stock_alert_count }})</span>{% endif %}</a>
           <a href="/url-redirects">URL重定向管理</a>

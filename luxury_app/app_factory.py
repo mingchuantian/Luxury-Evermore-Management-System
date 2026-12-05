@@ -15,6 +15,8 @@ from .routes import register_all
 from .shopify_maintenance import start_shopify_maintenance_scheduler
 from .shopify_stock_check import start_scheduler as start_shopify_stock_check_scheduler
 from .url_redirects import start_scheduler as start_url_redirect_scheduler
+from .appointments import start_scheduler as start_appointment_scheduler
+from .routes.appointments import register as register_appointments
 
 
 def create_app():
@@ -71,6 +73,7 @@ def create_app():
     background_jobs = db["background_jobs"]
     items_view_maintenance_logs = db["items_view_maintenance_logs"]
     inventory_check_sessions = db["inventory_check_sessions"]
+    appointments = db["appointments"]
     ensure_indexes(
         items,
         users,
@@ -104,6 +107,8 @@ def create_app():
         background_jobs=background_jobs,
         inventory_check_sessions=inventory_check_sessions,
     )
+
+    register_appointments(app, appointments)
 
     # Must login to browse & operate
     require_login(app, users, idle_minutes=20)
@@ -141,6 +146,15 @@ def create_app():
         import logging
         logging.getLogger(__name__).error(
             f"Failed to start URL redirect manager: {e}", exc_info=True
+        )
+
+    # Appointments: reminders and the nightly summary (ntfy), checked every minute.
+    try:
+        start_appointment_scheduler(appointments)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).error(
+            f"Failed to start appointment reminders: {e}", exc_info=True
         )
 
     # Daily items_view maintenance is independently isolated from Flask and Shopify.
