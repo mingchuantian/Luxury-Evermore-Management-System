@@ -237,6 +237,18 @@ class OssMediaStore:
     def exists(self, key: str) -> bool:
         return self._bucket(internal=True).object_exists(key)
 
+    def put_bytes(self, key: str, data: bytes) -> None:
+        self._bucket(internal=True).put_object(key, data)
+
+    def image_info(self, key: str) -> Dict[str, Any]:
+        """Width, height, format and size of a stored image (OSS image/info)."""
+        import json as _json
+        raw = self._bucket(internal=True).get_object(key, process="image/info").read()
+        info = _json.loads(raw.decode("utf-8"))
+        value = lambda name: (info.get(name) or {}).get("value")
+        return {"width": int(value("ImageWidth") or 0), "height": int(value("ImageHeight") or 0),
+                "format": (value("Format") or "").lower(), "size": int(value("FileSize") or 0)}
+
     def delete(self, key: str) -> None:
         self._bucket(internal=True).delete_object(key)
 
@@ -363,3 +375,87 @@ def get_store():
 def _set_store_for_tests(store):
     global _store
     _store = store
+
+
+# ------------------------------------------------------------------ on-body photo index
+# One empty marker per SKU that has on-body photos: item-media/_index/model/<SKU>.
+# Its time is the latest upload, so "items with on-body photos, newest first" is a
+# single listing instead of one listing per SKU. Lives in OSS, not in the database.
+
+
+def model_index_prefix() -> str:
+    return f"{media_prefix()}_index/model/"
+
+
+def mark_model(store, sku: str) -> None:
+    store.put_bytes(model_index_prefix() + sku, b"")
+
+
+def unmark_model_if_empty(store, sku: str) -> None:
+    if not model_files(store, sku):
+        store.delete(model_index_prefix() + sku)
+
+
+def model_index(store) -> List[Dict[str, Any]]:
+    prefix = model_index_prefix()
+    rows = [{"sku": obj["key"][len(prefix):], "at": obj.get("last_modified") or 0}
+            for obj in store.list(prefix)]
+    rows = [r for r in rows if SKU_RE.fullmatch(r["sku"] or "")]
+    return sorted(rows, key=lambda r: (-r["at"], r["sku"]))
+
+
+def model_files(store, sku: str) -> List[Dict[str, Any]]:
+    prefix = f"{sku_prefix(sku)}model/"
+    files = [obj for obj in store.list(prefix) if obj["key"][len(prefix):] and "/" not in obj["key"][len(prefix):]]
+    return sorted(files, key=lambda o: o["key"], reverse=True)      # newest first (keys start with a timestamp)
+
+
+def rebuild_model_index(store) -> int:
+    """Marker for every SKU that already has on-body photos (photos uploaded before the index existed)."""
+    root = media_prefix()
+    index = model_index_prefix()
+    have = {row["sku"] for row in model_index(store)}
+    found = set()
+    for obj in store.list(root):
+        if obj["key"].startswith(index):
+            continue
+        parts = obj["key"][len(root):].split("/")
+        if len(parts) == 3 and parts[1] == "model" and parts[2]:
+            found.add(parts[0])
+    for sku in sorted(found - have):
+        mark_model(store, sku)
+    return len(found - have)
+
+
+_TOKEN = re.compile(r"^(\d{8}-\d{6}-[0-9a-f]{6})-")
+
+
+def file_token(key: str) -> str:
+    """The unique part of a stored file name (timestamp + random), kept in the Shopify file name."""
+    match = _TOKEN.match(key.rsplit("/", 1)[-1])
+    return match.group(1) if match else ""
+
+
+# Shopify accepts product images up to 20 MB and 20 megapixels (JPEG/PNG/WebP/GIF).
+SHOPIFY_MAX_BYTES = 20 * 1024 * 1024
+SHOPIFY_MAX_PIXELS = 20_000_000
+SHOPIFY_FORMATS = ("jpg", "jpeg", "png", "webp", "gif")
+
+
+def shopify_process(info: Dict[str, Any]) -> str:
+    """'' when the original can go to Shopify as is; else an OSS process that makes it fit."""
+    width, height = info.get("width") or 0, info.get("height") or 0
+    fmt = (info.get("format") or "").lower()
+    too_many_pixels = width and height and width * height > SHOPIFY_MAX_PIXELS
+    if not too_many_pixels and fmt in SHOPIFY_FORMATS and (info.get("size") or 0) <= SHOPIFY_MAX_BYTES:
+        return ""
+    steps = []
+    if too_many_pixels:
+        scale = (SHOPIFY_MAX_PIXELS * 0.98 / (width * height)) ** 0.5
+        steps.append(f"image/resize,m_lfit,w_{int(width * scale)},h_{int(height * scale)}")
+    else:
+        steps.append("image")
+    steps.append("auto-orient,1")
+    steps.append("quality,q_95")
+    steps.append("format,jpg")
+    return "/".join(steps)

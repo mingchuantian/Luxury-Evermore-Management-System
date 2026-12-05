@@ -1,0 +1,657 @@
+{% extends "layout.html" %}
+{% from "_media_manager.html" import media_assets %}
+{% block content %}
+{% set T = {
+  "title": "Batch on-body photos" if english else "批量上传上身图",
+  "intro": "Pick all the photos at once: label photo (with the QR code), then its on-body photo, label, on-body photo… The system sorts them, reads each QR code and pairs them up. Check the pairs, then upload: the on-body photos go to each bag's “On-body photos”; label photos are not uploaded." if english else "一次选中所有照片：标签照（带二维码）→ 上身图 → 标签照 → 上身图……系统会排好顺序、识别每张标签上的二维码并两两配对。检查无误后一键上传：上身图会放进对应商品的「上身图」，标签照本身不上传。",
+  "pick": "Choose photos" if english else "选择照片",
+  "order": "Order" if english else "排序",
+  "order_time": "By time taken" if english else "按拍摄时间",
+  "order_name": "By file name" if english else "按文件名",
+  "order_picked": "As selected" if english else "按选择顺序",
+  "mode": "Grouping" if english else "分组方式",
+  "mode_pairs": "Every 2 photos: label + on-body" if english else "两张一组：标签 + 上身图",
+  "mode_qr": "By QR code (a label may have several on-body photos)" if english else "按二维码分组（一个标签后可跟多张上身图）",
+  "analysing": "Reading photos" if english else "正在读取照片",
+  "label": "Label" if english else "标签",
+  "onbody": "On-body" if english else "上身图",
+  "sku": "SKU",
+  "not_found": "Not found in the system" if english else "系统里找不到这个 SKU",
+  "checking": "Checking…" if english else "检查中…",
+  "no_qr": "No QR code found on the label photo: type the SKU" if english else "标签照上没识别出二维码，请手动输入 SKU",
+  "qr_not_sku": "QR code is not a SKU link" if english else "二维码内容不是 SKU 链接",
+  "second_is_label": "The on-body photo has a QR code too — the pairs may be shifted" if english else "这张“上身图”上也识别出了二维码，可能错位了",
+  "no_onbody": "No on-body photo" if english else "没有上身图",
+  "orphans": "Photos before the first label (not uploaded)" if english else "第一张标签之前的照片（不会上传）",
+  "skip": "Don't upload this pair" if english else "这组不上传",
+  "remove": "Remove this photo (the rest regroup)" if english else "移除这张（后面的照片会重新配对）",
+  "removed": "removed" if english else "张已移除",
+  "restore": "Restore all" if english else "全部恢复",
+  "upload": "Upload" if english else "确认上传",
+  "groups": "pairs" if english else "组",
+  "photos": "photos" if english else "张上身图",
+  "queued": "✓ Added to the upload queue" if english else "✓ 已加入上传队列",
+  "ready_note": "Only pairs with a valid SKU and an on-body photo are uploaded." if english else "只有 SKU 有效、并且有上身图的组才会上传。",
+  "summary": "photos" if english else "张照片",
+  "time_note_exif": "sorted by the time each photo was taken" if english else "已按拍摄时间排序",
+  "time_note_file": "some photos have no time taken; file time used" if english else "部分照片没有拍摄时间，改用文件时间",
+  "warn_count": "pairs need a look" if english else "组需要检查",
+  "again": "Choose other photos" if english else "重新选择照片",
+  "lib_error": "Could not load the QR reader; type the SKUs by hand." if english else "二维码识别组件没加载出来，SKU 需要手动输入。",
+  "website": "Website" if english else "网站首图",
+  "no_website": "No photo on the website" if english else "网站上没有首图",
+  "select": "Select" if english else "选中",
+  "select_ok": "Select all without problems" if english else "全选没问题的",
+  "select_none": "Clear selection" if english else "全不选",
+  "selected": "selected" if english else "组已选中",
+  "idx_title": "Items with on-body photos" if english else "已上传上身图的商品",
+  "idx_intro": "Newest first. A photo counts as “on Shopify” when the product on Shopify has that very photo (checked on Shopify each time). Pushing adds the original photo to the product as its 2nd image." if english else "按最近上传排序。「已在 Shopify」是每次打开时直接去 Shopify 核对的：商品图里有这张照片就算。传到 Shopify 会把原图加到商品图片的第 2 张。",
+  "on_shopify": "On Shopify" if english else "已在 Shopify",
+  "position": "image #" if english else "第",
+  "position_suffix": "" if english else "张",
+  "processing": "Shopify is processing" if english else "Shopify 处理中",
+  "not_on_shopify": "Not on Shopify" if english else "未传 Shopify",
+  "no_product": "Not linked to a Shopify product" if english else "没有关联 Shopify 商品",
+  "push": "Push selected to Shopify (as 2nd image)" if english else "把选中的传到 Shopify（作为第 2 张图）",
+  "select_unpushed": "Select newest photo of items not on Shopify" if english else "全选未传的（每件选最新一张）",
+  "pushing": "Pushing…" if english else "正在传到 Shopify…",
+  "pushed": "✓ Sent to Shopify" if english else "✓ 已传到 Shopify",
+  "reorder_failed": "added, but could not move it to 2nd place:" if english else "已上传，但没能挪到第 2 张：",
+  "prev": "‹ Newer" if english else "‹ 上一页",
+  "next": "Older ›" if english else "下一页 ›",
+  "page": "Page" if english else "第",
+  "page_suffix": "" if english else "页",
+  "items": "items" if english else "件",
+  "rebuild": "Rescan photos uploaded earlier" if english else "扫描之前上传过的上身图",
+  "rebuilt": "items added to the list" if english else "件商品加入了列表",
+  "empty_idx": "No on-body photos yet." if english else "还没有上传过上身图。",
+  "only_unpushed": "Only items not on Shopify" if english else "只看未传 Shopify 的",
+  "confirm_push": "Push the selected photos to Shopify? They will be added as the 2nd image of each product." if english else "把选中的照片传到 Shopify？会加到对应商品图片的第 2 张。",
+} %}
+{{ media_assets(english) }}
+<style>
+  .bm-page { max-width: 1100px; }
+  .bm-controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 10px 0; }
+  .bm-controls select { min-height: 40px; }
+  .bm-pick { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 22px;
+             font-size: 16px; font-weight: 600; border-radius: 10px; background: #111; color: #fff; cursor: pointer; }
+  .bm-status { margin: 8px 0; font-weight: 600; }
+  .bm-bar { height: 6px; background: #eee; border-radius: 3px; overflow: hidden; margin: 6px 0 12px; max-width: 420px; }
+  .bm-bar i { display: block; height: 100%; width: 0; background: #2e7d32; }
+  .bm-group { display: grid; grid-template-columns: auto 1fr auto minmax(220px, 300px); gap: 10px; align-items: start;
+              border: 1px solid #e2e0db; border-radius: 12px; padding: 10px; margin: 10px 0; background: #fff; }
+  .bm-group.warn { border-color: #e0a100; background: #fffbf0; }
+  .bm-group.skip { opacity: .45; }
+  .bm-group.queued { border-color: #2e7d32; background: #f3faf3; }
+  .bm-photos { display: flex; flex-wrap: wrap; gap: 8px; }
+  .bm-ph { position: relative; width: 130px; }
+  .bm-ph img { display: block; width: 130px; height: 130px; object-fit: cover; border-radius: 8px; background: #eee; cursor: zoom-in; }
+  .bm-ph .bm-tag { position: absolute; left: 4px; top: 4px; font-size: 11px; background: rgba(0,0,0,.65); color: #fff; padding: 1px 6px; border-radius: 4px; }
+  .bm-ph .bm-x { position: absolute; right: 4px; top: 4px; width: 26px; height: 26px; min-height: 0; padding: 0; border-radius: 50%;
+                 border: 0; background: rgba(0,0,0,.65); color: #fff; font-size: 16px; line-height: 26px; cursor: pointer; }
+  .bm-ph .bm-qr { font-size: 11px; color: #6b6a66; margin-top: 2px; word-break: break-all; }
+  .bm-ph.label img { outline: 3px solid #111; outline-offset: -3px; }
+  .bm-info input.bm-sku { width: 100%; box-sizing: border-box; min-height: 40px; font-size: 16px; letter-spacing: .05em; text-transform: uppercase; }
+  .bm-name { font-size: 13px; margin: 6px 0; line-height: 1.35; }
+  .bm-name.bad { color: #b00020; font-weight: 600; }
+  .bm-warn { font-size: 13px; color: #8a5a00; margin: 4px 0; }
+  .bm-info label { font-size: 13px; display: inline-flex !important; gap: 6px; align-items: center; margin-top: 4px; white-space: nowrap; width: auto; }
+  .bm-info input[type=checkbox] { width: 18px !important; height: 18px; min-height: 0; margin: 0; flex: none; }
+  .bm-sticky { position: sticky; bottom: 0; z-index: 5; background: rgba(255,255,255,.96); border-top: 1px solid #e2e0db;
+               padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .bm-sticky button { min-height: 46px; font-size: 16px; padding: 0 22px; }
+  .bm-zoom { position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,.92); display: flex; align-items: center; justify-content: center; }
+  .bm-zoom img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .bm-ph.web img { cursor: default; outline: 2px dashed #b9b5ab; outline-offset: -2px; }
+  .bm-ph.web .bm-none { width: 130px; height: 130px; border-radius: 8px; background: #f1efea; color: #8a877f; font-size: 12px;
+                        display: flex; align-items: center; justify-content: center; text-align: center; padding: 6px; box-sizing: border-box; }
+  .bm-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+  .bm-toolbar .lm-btn { min-height: 34px; }
+  .bm-sel { font-size: 14px !important; font-weight: 600; }
+  .bm-idx { margin-top: 28px; border-top: 2px solid #e2e0db; padding-top: 14px; }
+  .bm-item { display: grid; grid-template-columns: auto minmax(180px, 260px) 1fr; gap: 12px; align-items: start;
+             border: 1px solid #e2e0db; border-radius: 12px; padding: 10px; margin: 10px 0; background: #fff; }
+  .bm-item .bm-meta { font-size: 13px; line-height: 1.45; }
+  .bm-item .bm-meta b { font-size: 15px; letter-spacing: .04em; }
+  .bm-badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #eee; color: #555; margin-top: 3px; }
+  .bm-badge.ok { background: #e7f4e8; color: #2e7d32; }
+  .bm-badge.wait { background: #fff3d6; color: #8a5a00; }
+  .bm-pick-photo { position: absolute; left: 6px; bottom: 30px; width: 24px !important; height: 24px; margin: 0; accent-color: #111; }
+  .bm-msg { font-size: 13px; margin-top: 6px; }
+  .bm-msg.bad { color: #b00020; }
+  .bm-msg.good { color: #2e7d32; font-weight: 600; }
+  .bm-pager { display: flex; gap: 10px; align-items: center; margin: 10px 0; }
+  @media (max-width: 720px) {
+    .bm-item { grid-template-columns: 1fr; }
+    .bm-group { grid-template-columns: 1fr; }
+    .bm-ph, .bm-ph img { width: 42vw; height: 42vw; }
+    .bm-ph { height: auto; }
+  }
+</style>
+
+<div class="bm-page">
+  <h2>{{ T.title }}</h2>
+  <p class="muted">{{ T.intro }}</p>
+  {% if media_error %}<div class="lm-error">{{ media_error }}</div>{% endif %}
+
+  <div class="bm-controls">
+    <label class="bm-pick">📷 {{ T.pick }}<input type="file" id="bm-files" accept="image/*" multiple hidden></label>
+    <label>{{ T.order }}
+      <select id="bm-order">
+        <option value="time">{{ T.order_time }}</option>
+        <option value="name">{{ T.order_name }}</option>
+        <option value="picked">{{ T.order_picked }}</option>
+      </select>
+    </label>
+    <label>{{ T.mode }}
+      <select id="bm-mode">
+        <option value="pairs">{{ T.mode_pairs }}</option>
+        <option value="qr">{{ T.mode_qr }}</option>
+      </select>
+    </label>
+  </div>
+  <div class="bm-status" id="bm-status"></div>
+  <div class="bm-bar" id="bm-bar" hidden><i></i></div>
+  <div class="bm-toolbar" id="bm-toolbar" hidden>
+    <button type="button" class="lm-btn" id="bm-sel-ok">{{ T.select_ok }}</button>
+    <button type="button" class="lm-btn" id="bm-sel-none">{{ T.select_none }}</button>
+    <span class="muted" id="bm-sel-count"></span>
+  </div>
+  <div id="bm-groups"></div>
+  <div class="bm-sticky" id="bm-sticky" hidden>
+    <button type="button" class="btn" id="bm-upload" disabled>{{ T.upload }}</button>
+    <span class="muted" id="bm-sticky-note">{{ T.ready_note }}</span>
+  </div>
+  <div class="lm-queue"></div>
+
+  <section class="bm-idx" id="bm-idx">
+    <h3>{{ T.idx_title }}</h3>
+    <p class="muted">{{ T.idx_intro }}</p>
+    <div class="bm-toolbar">
+      {% if can_push %}
+        <button type="button" class="lm-btn" id="idx-select-unpushed">{{ T.select_unpushed }}</button>
+        <button type="button" class="lm-btn primary" id="idx-push" disabled>{{ T.push }}</button>
+      {% endif %}
+      <label style="font-size:13px; display:inline-flex; gap:6px; align-items:center;">
+        <input type="checkbox" id="idx-only-unpushed" style="width:18px; height:18px; margin:0;"> {{ T.only_unpushed }}</label>
+      {% if is_admin %}<button type="button" class="lm-btn" id="idx-rebuild">{{ T.rebuild }}</button>{% endif %}
+    </div>
+    <div class="bm-msg" id="idx-msg"></div>
+    <div id="idx-list"></div>
+    <div class="bm-pager" id="idx-pager"></div>
+  </section>
+</div>
+
+<script src="https://unpkg.com/jsqr@1.4.0/dist/jsQR.js"></script>
+<script src="https://unpkg.com/exifr@7.1.3/dist/lite.umd.js"></script>
+<script>
+(() => {
+  const T = {{ T|tojson }};
+  const SKU7 = /^[A-Z0-9]{7}$/;
+  const filesInput = document.getElementById("bm-files");
+  const orderSelect = document.getElementById("bm-order");
+  const modeSelect = document.getElementById("bm-mode");
+  const statusEl = document.getElementById("bm-status");
+  const bar = document.getElementById("bm-bar");
+  const groupsEl = document.getElementById("bm-groups");
+  const sticky = document.getElementById("bm-sticky");
+  const uploadButton = document.getElementById("bm-upload");
+
+  let photos = [];               // [{id, file, picked, time, timeSource, thumb, qr, sku, removed}]
+  const skuOverride = {};        // label photo id -> SKU typed by the user
+  const chosen = {};             // label photo id -> true/false (picked by the user; default: no problems)
+  const queued = new Set();      // label photo ids already sent to the upload queue
+  const lookups = {};            // SKU -> {ok, name, brand} | "pending"
+  let groups = [], orphans = [];
+
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+
+  function skuFromText(text) {
+    const value = String(text || "").trim();
+    if (!value) return null;
+    if (SKU7.test(value.toUpperCase())) return value.toUpperCase();
+    try {
+      const url = new URL(value.includes("://") ? value : "https://" + value);
+      const parts = url.pathname.split("/").filter(Boolean);
+      const last = (parts[parts.length - 1] || "").toUpperCase();
+      if (SKU7.test(last)) return last;
+    } catch (_) {}
+    return null;
+  }
+
+  function loadImage(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => resolve({img, url});
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("decode")); };
+      img.src = url;
+    });
+  }
+
+  function draw(img, maxSide) {
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext("2d", {willReadFrequently: true});
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return {canvas, ctx};
+  }
+
+  const detector = (() => {
+    try { return "BarcodeDetector" in window ? new window.BarcodeDetector({formats: ["qr_code"]}) : null; }
+    catch (_) { return null; }
+  })();
+
+  async function readQr(img) {
+    if (detector) {
+      try {
+        const found = await detector.detect(img);
+        if (found && found.length) return found[0].rawValue;
+      } catch (_) {}
+    }
+    if (typeof window.jsQR !== "function") return null;
+    for (const [side, inversion] of [[1200, "dontInvert"], [800, "attemptBoth"]]) {
+      const {canvas, ctx} = draw(img, side);
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const code = window.jsQR(data.data, canvas.width, canvas.height, {inversionAttempts: inversion});
+      if (code && code.data) return code.data;
+    }
+    return null;
+  }
+
+  function thumbOf(img) {
+    const {canvas} = draw(img, 320);
+    return new Promise(resolve => canvas.toBlob(blob => resolve(blob ? URL.createObjectURL(blob) : ""), "image/jpeg", 0.75));
+  }
+
+  async function takenAt(file) {
+    try {
+      if (window.exifr) {
+        const tags = await window.exifr.parse(file);
+        const when = tags && (tags.DateTimeOriginal || tags.CreateDate);
+        if (when instanceof Date && !isNaN(when)) return {time: when.getTime(), source: "exif"};
+      }
+    } catch (_) {}
+    return {time: file.lastModified || 0, source: "file"};
+  }
+
+  async function analyse(files) {
+    photos.forEach(p => p.thumb && URL.revokeObjectURL(p.thumb));
+    photos = [];
+    Object.keys(skuOverride).forEach(k => delete skuOverride[k]);
+    Object.keys(chosen).forEach(k => delete chosen[k]); queued.clear();
+    groupsEl.innerHTML = "";
+    sticky.hidden = true;
+    bar.hidden = false;
+    const fill = bar.querySelector("i");
+    if (typeof window.jsQR !== "function" && !detector) alert(T.lib_error);
+    for (let i = 0; i < files.length; i++) {
+      statusEl.textContent = `${T.analysing} ${i + 1}/${files.length}…`;
+      fill.style.width = `${Math.round((i / files.length) * 100)}%`;
+      const file = files[i];
+      const photo = {id: `p${i}`, file, picked: i, removed: false, thumb: "", qr: null, sku: null};
+      Object.assign(photo, await takenAt(file).then(t => ({time: t.time, timeSource: t.source})));
+      try {
+        const {img, url} = await loadImage(file);
+        photo.qr = await readQr(img);
+        photo.sku = skuFromText(photo.qr);
+        photo.thumb = await thumbOf(img);
+        URL.revokeObjectURL(url);
+      } catch (_) { /* a format this browser cannot show: no thumbnail, no QR */ }
+      photos.push(photo);
+      await new Promise(r => setTimeout(r, 0));
+    }
+    fill.style.width = "100%";
+    setTimeout(() => { bar.hidden = true; }, 400);
+    regroup();
+  }
+
+  function ordered() {
+    const list = photos.slice();
+    const order = orderSelect.value;
+    if (order === "name") list.sort((a, b) => a.file.name.localeCompare(b.file.name, undefined, {numeric: true}) || a.picked - b.picked);
+    else if (order === "time") list.sort((a, b) => (a.time - b.time) || a.picked - b.picked);
+    else list.sort((a, b) => a.picked - b.picked);
+    return list;
+  }
+
+  function regroup() {
+    const list = ordered().filter(p => !p.removed);
+    groups = []; orphans = [];
+    if (modeSelect.value === "pairs") {
+      for (let i = 0; i < list.length; i += 2) groups.push({label: list[i], models: list[i + 1] ? [list[i + 1]] : []});
+    } else {
+      let current = null;
+      for (const p of list) {
+        if (p.sku) { current = {label: p, models: []}; groups.push(current); }
+        else if (current) current.models.push(p);
+        else orphans.push(p);
+      }
+    }
+    render();
+    lookupSkus();
+  }
+
+  function skuOf(group) {
+    const id = group.label.id;
+    return (skuOverride[id] !== undefined ? skuOverride[id] : group.label.sku || "").trim().toUpperCase();
+  }
+
+  function warningsOf(group) {
+    const out = [];
+    if (!group.label.sku && skuOverride[group.label.id] === undefined) out.push(group.label.qr ? T.qr_not_sku : T.no_qr);
+    if (group.models.some(m => m.sku)) out.push(T.second_is_label);
+    if (!group.models.length) out.push(T.no_onbody);
+    const sku = skuOf(group);
+    if (sku && lookups[sku] && lookups[sku] !== "pending" && !lookups[sku].ok) out.push(T.not_found);
+    return out;
+  }
+
+  function valid(group) {
+    const info = lookups[skuOf(group)];
+    return !queued.has(group.label.id) && group.models.length > 0 && info && info !== "pending" && info.ok;
+  }
+
+  function isChosen(group) {
+    const id = group.label.id;
+    return id in chosen ? chosen[id] : warningsOf(group).length === 0;
+  }
+
+  function uploadable(group) {
+    return valid(group) && isChosen(group);
+  }
+
+  function photoHtml(p, tag, isLabel) {
+    const sub = isLabel ? (p.qr ? esc(p.sku || p.qr) : "—") : "";
+    return `<div class="bm-ph ${isLabel ? "label" : ""}">
+      ${p.thumb ? `<img src="${p.thumb}" alt="" data-zoom="${p.id}">` : `<img alt="" data-zoom="${p.id}">`}
+      <span class="bm-tag">${tag}</span>
+      <button type="button" class="bm-x" data-remove="${p.id}" title="${esc(T.remove)}">×</button>
+      ${isLabel ? `<div class="bm-qr"><b>${sub}</b></div>` : ""}<div class="bm-qr">${esc(p.file.name)}</div>
+    </div>`;
+  }
+
+  function nameHtml(group) {
+    const sku = skuOf(group);
+    const info = lookups[sku];
+    if (!sku) return "";
+    if (!info || info === "pending") return `<div class="bm-name muted">${T.checking}</div>`;
+    if (!info.ok) return `<div class="bm-name bad">${T.not_found}</div>`;
+    return `<div class="bm-name"><b>${esc(info.brand)}</b> ${esc(info.name)}</div>`;
+  }
+
+  function render() {
+    const removed = photos.filter(p => p.removed).length;
+    const usedFile = photos.some(p => p.timeSource === "file");
+    const warnCount = groups.filter(g => !queued.has(g.label.id) && warningsOf(g).length).length;
+    let head = `${photos.length} ${T.summary} · ${groups.length} ${T.groups}`;
+    if (orderSelect.value === "time") head += ` · ${usedFile ? T.time_note_file : T.time_note_exif}`;
+    if (warnCount) head += ` · ⚠️ ${warnCount} ${T.warn_count}`;
+    statusEl.innerHTML = esc(head) + (removed ? ` · ${removed} ${T.removed} <button type="button" class="lm-btn" id="bm-restore" style="min-height:28px;padding:2px 10px;">${T.restore}</button>` : "");
+
+    let html = "";
+    if (orphans.length) {
+      html += `<div class="bm-group warn"><div class="bm-photos" style="grid-column:1/-1">
+        <div class="bm-warn" style="width:100%">${T.orphans}</div>
+        ${orphans.map(p => photoHtml(p, T.onbody, false)).join("")}</div></div>`;
+    }
+    html += groups.map(group => {
+      const id = group.label.id;
+      const warns = warningsOf(group);
+      const state = queued.has(id) ? "queued" : !isChosen(group) ? "skip" : warns.length ? "warn" : "";
+      const info = lookups[skuOf(group)];
+      const web = info && info !== "pending" && info.ok && info.image
+        ? `<div class="bm-ph web"><img src="${esc(info.image)}" alt=""><span class="bm-tag">${T.website}</span></div>`
+        : `<div class="bm-ph web"><div class="bm-none">${info && info.ok ? T.no_website : T.website}</div></div>`;
+      return `<div class="bm-group ${state}" data-group="${id}">
+        <div class="bm-photos">${photoHtml(group.label, T.label, true)}</div>
+        <div class="bm-photos">${group.models.map(m => photoHtml(m, T.onbody, false)).join("")}</div>
+        <div class="bm-photos">${web}</div>
+        <div class="bm-info">
+          <input class="bm-sku" data-sku-for="${id}" value="${esc(skuOf(group))}" placeholder="${T.sku}" maxlength="7"
+                 autocomplete="off" autocapitalize="characters" ${queued.has(id) ? "disabled" : ""}>
+          ${nameHtml(group)}
+          ${warns.map(w => `<div class="bm-warn">⚠️ ${esc(w)}</div>`).join("")}
+          ${queued.has(id) ? `<div class="bm-name" style="color:#2e7d32;font-weight:600;">${T.queued}</div>`
+            : `<label class="bm-sel"><input type="checkbox" data-choose="${id}" ${isChosen(group) ? "checked" : ""}> ${T.select}</label>`}
+        </div>
+      </div>`;
+    }).join("");
+    if (photos.length) html += `<p><label class="lm-btn" style="cursor:pointer;">${T.again}<input type="file" id="bm-files-again" accept="image/*" multiple hidden></label></p>`;
+    groupsEl.innerHTML = html;
+    updateButton();
+  }
+
+  function updateButton() {
+    document.getElementById("bm-toolbar").hidden = !groups.length;
+    const pickedCount = groups.filter(g => !queued.has(g.label.id) && isChosen(g)).length;
+    document.getElementById("bm-sel-count").textContent = `${pickedCount} ${T.selected}`;
+    const ready = groups.filter(uploadable);
+    const count = ready.reduce((n, g) => n + g.models.length, 0);
+    sticky.hidden = !groups.length;
+    uploadButton.disabled = !ready.length;
+    uploadButton.textContent = ready.length ? `${T.upload}：${ready.length} ${T.groups} / ${count} ${T.photos}` : T.upload;
+  }
+
+  let lookupTimer = null;
+  function lookupSkus() {
+    clearTimeout(lookupTimer);
+    lookupTimer = setTimeout(async () => {
+      const wanted = [...new Set(groups.map(skuOf).filter(s => s && !(s in lookups)))];
+      if (!wanted.length) return;
+      wanted.forEach(s => { lookups[s] = "pending"; });
+      try {
+        const data = await LEMedia.api("/media/batch-check", {skus: wanted});
+        wanted.forEach(s => { lookups[s] = (data.results || {})[s] || {ok: false}; });
+      } catch (_) {
+        wanted.forEach(s => { delete lookups[s]; });
+      }
+      render();
+    }, 250);
+  }
+
+  // ------------------------------------------------------------------ events
+  filesInput.addEventListener("change", () => {
+    if (filesInput.files.length) analyse(Array.from(filesInput.files));
+    filesInput.value = "";
+  });
+  orderSelect.addEventListener("change", () => photos.length && regroup());
+  modeSelect.addEventListener("change", () => photos.length && regroup());
+
+  groupsEl.addEventListener("change", event => {
+    const again = event.target.closest("#bm-files-again");
+    if (again && again.files.length) { analyse(Array.from(again.files)); return; }
+    const choose = event.target.closest("[data-choose]");
+    if (choose) { chosen[choose.dataset.choose] = choose.checked; render(); }
+  });
+  groupsEl.addEventListener("input", event => {
+    const input = event.target.closest("[data-sku-for]");
+    if (!input) return;
+    const value = input.value.trim().toUpperCase();
+    skuOverride[input.dataset.skuFor] = value;
+    if (value.length === 7) {
+      // Re-render on blur only, so typing is not interrupted.
+      lookupSkus();
+    }
+  });
+  groupsEl.addEventListener("focusout", event => {
+    if (event.target.closest("[data-sku-for]")) render();
+  });
+  groupsEl.addEventListener("click", event => {
+    const remove = event.target.closest("[data-remove]");
+    if (remove) {
+      const photo = photos.find(p => p.id === remove.dataset.remove);
+      if (photo) { photo.removed = true; regroup(); }
+      return;
+    }
+    const zoom = event.target.closest("[data-zoom]");
+    if (zoom) {
+      const photo = photos.find(p => p.id === zoom.dataset.zoom);
+      if (!photo) return;
+      const url = URL.createObjectURL(photo.file);
+      const overlay = document.createElement("div");
+      overlay.className = "bm-zoom";
+      overlay.innerHTML = `<img src="${url}" alt="">`;
+      overlay.addEventListener("click", () => { overlay.remove(); URL.revokeObjectURL(url); });
+      document.body.appendChild(overlay);
+    }
+  });
+  document.getElementById("bm-sel-ok").addEventListener("click", () => {
+    groups.forEach(g => { if (!queued.has(g.label.id)) chosen[g.label.id] = valid(g) && warningsOf(g).length === 0; });
+    render();
+  });
+  document.getElementById("bm-sel-none").addEventListener("click", () => {
+    groups.forEach(g => { chosen[g.label.id] = false; });
+    render();
+  });
+
+  statusEl.addEventListener("click", event => {
+    if (event.target.id === "bm-restore") { photos.forEach(p => { p.removed = false; }); regroup(); }
+  });
+
+  uploadButton.addEventListener("click", () => {
+    const ready = groups.filter(uploadable);
+    if (!ready.length) return;
+    uploadButton.disabled = true;
+    for (const group of ready) {
+      const sku = skuOf(group);
+      queued.add(group.label.id);
+      LEMedia.enqueue(`/media/${encodeURIComponent(sku)}`, "model", `${sku} · ${T.onbody}`, group.models.map(m => m.file));
+    }
+    render();
+    document.querySelector(".lm-queue").scrollIntoView({behavior: "smooth", block: "start"});
+  });
+
+  // ------------------------------------------------------------------ items with on-body photos
+  const idxList = document.getElementById("idx-list");
+  const idxPager = document.getElementById("idx-pager");
+  const idxMsg = document.getElementById("idx-msg");
+  const pushButton = document.getElementById("idx-push");
+  const onlyUnpushed = document.getElementById("idx-only-unpushed");
+  let idxPage = 1, idxData = null;
+  const picked = new Set();        // OSS keys chosen for Shopify
+  const itemNotes = {};            // sku -> {text, kind}
+
+  function say(text, kind) { idxMsg.textContent = text || ""; idxMsg.className = "bm-msg " + (kind || ""); }
+
+  async function loadIndex(page) {
+    try {
+      const data = await LEMedia.api(`/media/model-index?page=${page || idxPage}`);
+      idxData = data; idxPage = data.page;
+      say(data.shopify_error || "", data.shopify_error ? "bad" : "");
+      drawIndex();
+    } catch (error) { say(error.message, "bad"); }
+  }
+
+  function badge(file, item) {
+    if (!item.on_shopify_product) return `<span class="bm-badge">${T.no_product}</span>`;
+    if (!item.shopify_checked) return "";
+    if (file.on_shopify) return `<span class="bm-badge ${file.processing ? "wait" : "ok"}">${file.processing ? T.processing : T.on_shopify} · ${T.position}${file.position}${T.position_suffix}</span>`;
+    return `<span class="bm-badge">${T.not_on_shopify}</span>`;
+  }
+
+  function drawIndex() {
+    const data = idxData;
+    if (!data) return;
+    let items = data.items;
+    if (onlyUnpushed.checked) items = items.filter(it => it.on_shopify_product && !it.files.some(f => f.on_shopify));
+    if (!data.total) idxList.innerHTML = `<p class="muted">${T.empty_idx}</p>`;
+    else idxList.innerHTML = items.map(item => {
+      const note = itemNotes[item.sku];
+      return `<div class="bm-item" data-item="${esc(item.sku)}">
+        <div class="bm-ph web">${item.image ? `<img src="${esc(item.image)}" alt="">` : `<div class="bm-none">${T.no_website}</div>`}<span class="bm-tag">${T.website}</span></div>
+        <div class="bm-meta"><b>${esc(item.sku)}</b><br>${esc(item.brand)} ${esc(item.name)}
+          ${note ? `<div class="bm-msg ${note.kind}">${esc(note.text)}</div>` : ""}</div>
+        <div class="bm-photos">${item.files.map(file => `
+          <div class="bm-ph">
+            <img src="${esc(file.thumb)}" alt="" data-preview="${esc(file.preview)}">
+            <span class="bm-tag">${T.onbody}</span>
+            ${data.can_push && item.on_shopify_product && !file.on_shopify
+              ? `<input type="checkbox" class="bm-pick-photo" data-pick="${esc(file.key)}" ${picked.has(file.key) ? "checked" : ""}>` : ""}
+            <div class="bm-qr">${badge(file, item)}</div>
+          </div>`).join("")}</div>
+      </div>`;
+    }).join("");
+    idxPager.innerHTML = data.pages > 1 ? `
+      <button type="button" class="lm-btn" data-page="${data.page - 1}" ${data.page <= 1 ? "disabled" : ""}>${T.prev}</button>
+      <span class="muted">${T.page} ${data.page}/${data.pages} ${T.page_suffix} · ${data.total} ${T.items}</span>
+      <button type="button" class="lm-btn" data-page="${data.page + 1}" ${data.page >= data.pages ? "disabled" : ""}>${T.next}</button>`
+      : (data.total ? `<span class="muted">${data.total} ${T.items}</span>` : "");
+    if (pushButton) pushButton.disabled = !picked.size;
+  }
+
+  idxList.addEventListener("change", event => {
+    const box = event.target.closest("[data-pick]");
+    if (!box) return;
+    box.checked ? picked.add(box.dataset.pick) : picked.delete(box.dataset.pick);
+    if (pushButton) pushButton.disabled = !picked.size;
+  });
+  idxList.addEventListener("click", event => {
+    const img = event.target.closest("[data-preview]");
+    if (!img) return;
+    const overlay = document.createElement("div");
+    overlay.className = "bm-zoom";
+    overlay.innerHTML = `<img src="${img.dataset.preview}" alt="">`;
+    overlay.addEventListener("click", () => overlay.remove());
+    document.body.appendChild(overlay);
+  });
+  idxPager.addEventListener("click", event => {
+    const button = event.target.closest("[data-page]");
+    if (button && !button.disabled) loadIndex(Number(button.dataset.page));
+  });
+  onlyUnpushed.addEventListener("change", drawIndex);
+
+  const selectUnpushed = document.getElementById("idx-select-unpushed");
+  if (selectUnpushed) selectUnpushed.addEventListener("click", () => {
+    (idxData?.items || []).forEach(item => {
+      if (item.on_shopify_product && item.shopify_checked && !item.files.some(f => f.on_shopify) && item.files.length) picked.add(item.files[0].key);
+    });
+    drawIndex();
+  });
+
+  if (pushButton) pushButton.addEventListener("click", async () => {
+    if (!picked.size || !confirm(T.confirm_push)) return;
+    pushButton.disabled = true;
+    const bySku = {};
+    (idxData?.items || []).forEach(item => item.files.forEach(file => {
+      if (picked.has(file.key)) (bySku[item.sku] = bySku[item.sku] || []).push(file.key);
+    }));
+    for (const [sku, keys] of Object.entries(bySku)) {
+      itemNotes[sku] = {text: T.pushing, kind: ""};
+      drawIndex();
+      try {
+        const result = await LEMedia.api(`/media/${encodeURIComponent(sku)}/shopify-push`, {keys});
+        itemNotes[sku] = result.reorder_error
+          ? {text: `${T.pushed}（${T.reorder_failed} ${result.reorder_error}）`, kind: "bad"}
+          : {text: T.pushed, kind: "good"};
+        keys.forEach(k => picked.delete(k));
+      } catch (error) {
+        itemNotes[sku] = {text: error.message, kind: "bad"};
+      }
+      drawIndex();
+    }
+    setTimeout(() => loadIndex(), 4000);    // Shopify needs a moment before the photo shows up
+  });
+
+  const rebuild = document.getElementById("idx-rebuild");
+  if (rebuild) rebuild.addEventListener("click", async () => {
+    rebuild.disabled = true;
+    try {
+      const result = await LEMedia.api("/media/model-index/rebuild", {});
+      say(`${result.added} ${T.rebuilt}`, "good");
+      loadIndex(1);
+    } catch (error) { say(error.message, "bad"); }
+    finally { rebuild.disabled = false; }
+  });
+
+  let reloadTimer = null;
+  document.addEventListener("lemedia:uploaded", () => {
+    clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => loadIndex(1), 2500);
+  });
+  loadIndex(1);
+})();
+</script>
+{% endblock %}

@@ -2,6 +2,7 @@
 
 import io
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from bson import ObjectId
@@ -19,6 +20,7 @@ class FakeStore:
         self.uploads = {}        # upload_id -> {"key", "parts": {n: bytes}}
         self.error = error
         self.deleted = []
+        self.info = {}
 
     def configuration_error(self):
         return self.error
@@ -53,6 +55,12 @@ class FakeStore:
     def exists(self, key):
         return key in self.objects
 
+    def put_bytes(self, key, data):
+        self.objects[key] = data
+
+    def image_info(self, key):
+        return self.info.get(key, {"width": 4032, "height": 3024, "format": "jpg", "size": 3_000_000})
+
     def delete(self, key):
         self.deleted.append(key)
         self.objects.pop(key, None)
@@ -67,15 +75,29 @@ class Items:
     def __init__(self, docs):
         self.docs = docs
 
+    @staticmethod
+    def _match(doc, query):
+        for key, want in query.items():
+            if isinstance(want, dict) and "$in" in want:
+                if doc.get(key) not in want["$in"]:
+                    return False
+            elif doc.get(key) != want:
+                return False
+        return True
+
     def find_one(self, query, projection=None):
         for doc in self.docs:
-            if all(doc.get(k) == v for k, v in query.items()):
+            if self._match(doc, query):
                 return dict(doc)
         return None
 
+    def find(self, query, projection=None):
+        return [dict(doc) for doc in self.docs if self._match(doc, query)]
+
 
 ITEMS = [
-    {"_id": ObjectId(), "sku": "ABC1234", "name": "Classic Flap", "brand": "Chanel", "status": "RECEIVED", "ownership": "admin"},
+    {"_id": ObjectId(), "sku": "ABC1234", "name": "Classic Flap", "brand": "Chanel", "status": "RECEIVED", "ownership": "admin",
+     "shopify_details": {"featured_image": "https://cdn.shopify.com/a.jpg?v=1", "product_id": "gid://shopify/Product/1"}},
     {"_id": ObjectId(), "sku": "MGT7777", "name": "Kelly", "brand": "Hermes", "status": "RECEIVED", "ownership": "management"},
 ]
 
@@ -198,6 +220,20 @@ class RouteTests(unittest.TestCase):
             s.update(role=role, user_id=str(ObjectId()), username="boss")
         return client
 
+    def test_batch_model_page_and_sku_check(self):
+        html = self._client(ROLE_STAFF).get("/media/batch-model").get_data(as_text=True)
+        self.assertIn("批量上传上身图", html)
+        self.assertIn("jsQR", html)
+        data = self._client().post("/media/batch-check", json={"skus": ["abc1234", "MGT7777", "NOPE999", "", None]}).get_json()
+        self.assertEqual(data["results"]["ABC1234"], {"ok": True, "name": "Classic Flap", "brand": "Chanel",
+                                                      "status": "RECEIVED", "image": "https://cdn.shopify.com/a.jpg?v=1&width=300"})
+        self.assertTrue(data["results"]["MGT7777"]["ok"])
+        self.assertEqual(data["results"]["NOPE999"], {"ok": False})
+        # Management only sees its own items
+        data = self._client(ROLE_MANAGEMENT).post("/media/batch-check", json={"skus": ["ABC1234", "MGT7777"]}).get_json()
+        self.assertEqual((data["results"]["ABC1234"]["ok"], data["results"]["MGT7777"]["ok"]), (False, True))
+        self.assertIn("Batch on-body photos", self._client(ROLE_MANAGEMENT).get("/media/batch-model").get_data(as_text=True))
+
     def test_pages_for_every_role(self):
         for role in (ROLE_ADMIN, ROLE_STAFF):
             client = self._client(role)
@@ -264,7 +300,8 @@ class RouteTests(unittest.TestCase):
         key = "item-media/ABC1234/model/20261125-1-a-x.jpg"
         self.store.objects[key] = b"x"
         self.assertTrue(self._client(ROLE_STAFF).post("/media/ABC1234/delete", json={"key": key}).json["ok"])
-        self.assertEqual(self.store.deleted, [key])
+        # the last on-body photo is gone, so the item leaves the on-body list too
+        self.assertEqual(self.store.deleted, [key, "item-media/_index/model/ABC1234"])
         # Management cannot touch an item it does not own.
         self.store.objects[key] = b"x"
         self.assertEqual(self._client(ROLE_MANAGEMENT).post("/media/ABC1234/delete", json={"key": key}).status_code, 404)
@@ -276,6 +313,83 @@ class RouteTests(unittest.TestCase):
         archive = zipfile.ZipFile(io.BytesIO(response.get_data()))
         self.assertEqual(archive.read("ABC1234_detail_edit_01.jpg"), b"edited")
         self.assertEqual(self._client().get("/media/ABC1234/zip/video").status_code, 404)
+
+
+    def test_on_body_index_shopify_status_and_push(self):
+        from luxury_app import model_photos as mp
+        mp._clear_for_tests()
+        self.addCleanup(mp._clear_for_tests)
+        old = "item-media/ABC1234/model/20261201-090000-aaaaaa-old.jpg"
+        new = "item-media/ABC1234/model/20261205-101500-bbbbbb-new.jpg"
+        self.store.objects.update({old: b"o", new: b"n", "item-media/MGT7777/model/20261205-101500-cccccc-k.jpg": b"k"})
+        admin = self._client()
+        # completing an on-body upload puts the item on the list
+        self.assertTrue(admin.post("/media/ABC1234/complete", json={"key": new}).json["ok"])
+        self.assertIn("item-media/_index/model/ABC1234", self.store.objects)
+        # photos uploaded before the list existed are found by the rescan (Admin only)
+        self.assertEqual(self._client(ROLE_STAFF).post("/media/model-index/rebuild").status_code, 403)
+        self.assertEqual(admin.post("/media/model-index/rebuild").json["added"], 1)   # MGT7777
+
+        shopify = {"gid://shopify/Product/1": [
+            {"id": "m1", "status": "READY", "url": "https://cdn.shopify.com/main.png"},
+            {"id": "m2", "status": "READY", "url": "https://cdn.shopify.com/files/20261201-090000-aaaaaa-old.jpg?v=1"},
+        ]}
+        with patch.object(mp, "product_media", lambda ids, gql=None: {i: shopify[i] for i in ids if i in shopify}):
+            data = admin.get("/media/model-index").json
+        self.assertEqual([i["sku"] for i in data["items"]], ["ABC1234", "MGT7777"])
+        files = {f["name"]: f for f in data["items"][0]["files"]}
+        self.assertEqual((files["old.jpg"]["on_shopify"], files["old.jpg"]["position"]), (True, 2))
+        self.assertFalse(files["new.jpg"]["on_shopify"])
+        self.assertFalse(data["items"][1]["on_shopify_product"])          # MGT7777 has no Shopify product
+        self.assertTrue(data["can_push"])
+        mgmt = self._client(ROLE_MANAGEMENT)
+        with patch.object(mp, "product_media", lambda ids, gql=None: {}):
+            data = mgmt.get("/media/model-index").json
+        self.assertEqual(([i["sku"] for i in data["items"]], data["can_push"]), (["MGT7777"], False))
+        self.assertEqual(mgmt.post("/media/MGT7777/shopify-push", json={"keys": []}).status_code, 403)
+
+        calls = []
+
+        def gql(query, variables, token_provider=None):
+            calls.append((query.split("(")[0].split()[-1], variables))
+            if "nodes(ids" in query:
+                return {"nodes": [{"id": "gid://shopify/Product/1", "media": {"nodes": [
+                    {"id": "m1", "status": "READY", "image": {"url": "x"}}, {"id": "m2", "status": "READY", "image": {"url": "y"}}]}}]}
+            if "productUpdate" in query:
+                return {"productUpdate": {"userErrors": [], "product": {"media": {"nodes": [
+                    {"id": "m1"}, {"id": "m2"}, {"id": "m3", "status": "UPLOADED"}]}}}}
+            return {"productReorderMedia": {"job": {"id": "j"}, "mediaUserErrors": []}}
+        with patch.object(mp, "shopify_gql", gql):
+            result = admin.post("/media/ABC1234/shopify-push", json={"keys": [new, "item-media/MGT7777/model/x.jpg"]}).json
+        self.assertEqual((result["ok"], result["added"], result["reorder_error"]), (True, 1, ""))
+        media = calls[1][1]["media"]
+        self.assertEqual(len(media), 1)                                   # the other SKU's key was ignored
+        self.assertTrue(media[0]["originalSource"].startswith(f"https://oss.test/{new}?p=&"))   # original, untouched
+        self.assertEqual(calls[2][1]["moves"], [{"id": "m3", "newPosition": "1"}])
+        # while Shopify processes it, the photo already shows as on Shopify (2nd image)
+        status = mp.photo_status("20261205-101500-bbbbbb", "gid://shopify/Product/1",
+                                 [{"id": "m1"}, {"id": "m3", "status": "PROCESSING", "url": ""}, {"id": "m2"}])
+        self.assertEqual(status, {"on_shopify": True, "position": 2, "processing": True})
+
+
+class ShopifySizeTests(unittest.TestCase):
+    def test_original_goes_as_is_when_shopify_accepts_it(self):
+        self.assertEqual(ms.shopify_process({"width": 4032, "height": 3024, "format": "jpg", "size": 4_000_000}), "")
+        self.assertEqual(ms.shopify_process({"width": 4032, "height": 3024, "format": "png", "size": 19_000_000}), "")
+
+    def test_too_big_or_unsupported_is_made_to_fit(self):
+        big = ms.shopify_process({"width": 8064, "height": 6048, "format": "jpg", "size": 12_000_000})
+        self.assertTrue(big.startswith("image/resize,m_lfit,w_") and big.endswith("quality,q_95/format,jpg"))
+        w, h = (int(x.split("_")[1]) for x in big.split("/")[1].split(",")[2:4])
+        self.assertLessEqual(w * h, ms.SHOPIFY_MAX_PIXELS)
+        self.assertEqual(ms.shopify_process({"width": 4032, "height": 3024, "format": "heic", "size": 2_000_000}),
+                         "image/auto-orient,1/quality,q_95/format,jpg")
+        self.assertEqual(ms.shopify_process({"width": 3000, "height": 3000, "format": "png", "size": 25_000_000}),
+                         "image/auto-orient,1/quality,q_95/format,jpg")
+
+    def test_file_token(self):
+        self.assertEqual(ms.file_token("item-media/A/model/20261205-101500-bbbbbb-IMG_1.jpg"), "20261205-101500-bbbbbb")
+        self.assertEqual(ms.file_token("item-media/A/model/odd.jpg"), "")
 
 
 if __name__ == "__main__":

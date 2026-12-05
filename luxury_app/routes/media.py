@@ -8,17 +8,26 @@ import logging
 
 from flask import Response, abort, jsonify, redirect, render_template, request, session, stream_with_context, url_for
 
-from ..auth import ALL_ROLES, ROLE_MANAGEMENT, require_roles
+from .. import model_photos
+from ..auth import ALL_ROLES, ROLE_ADMIN, ROLE_MANAGEMENT, ROLE_STAFF, require_roles
 from ..constants import OWNERSHIP_MANAGEMENT
 from ..media_store import (
     BULK_DOWNLOAD,
     CATEGORIES,
     CATEGORY_KIND,
     SKU_RE,
+    PREVIEW_PROCESS,
+    THUMB_PROCESS,
     MediaNotConfigured,
     get_store,
     key_belongs_to,
     list_media,
+    mark_model,
+    model_files,
+    model_index,
+    rebuild_model_index,
+    unmark_model_if_empty,
+    file_token,
     plan_upload,
     zip_stream,
 )
@@ -72,6 +81,131 @@ def register(app, items, management_items=None):
         if sku:
             return redirect(url_for("media_item_page", sku=sku))
         return render_template("media_scan.html", english=_english())
+
+    @app.get("/media/batch-model")
+    @require_roles(*ALL_ROLES)
+    def media_batch_model_page():
+        _, error = _store_or_error()
+        return render_template("media_batch_model.html", english=_english(), media_error=error,
+                               can_push=_can_push(), is_admin=session.get("role") == ROLE_ADMIN)
+
+    @app.post("/media/batch-check")
+    @require_roles(*ALL_ROLES)
+    def media_batch_check():
+        """Which of these SKUs exist (and may be used by this user), with a short name."""
+        body = request.get_json(silent=True) or {}
+        skus = []
+        for raw in body.get("skus") or []:
+            sku = str(raw or "").strip().upper()
+            if SKU_RE.fullmatch(sku) and sku not in skus:
+                skus.append(sku)
+        skus = skus[:500]
+        by_sku = _items_by_sku(skus)
+        results = {}
+        for sku in skus:
+            doc = by_sku.get(sku)
+            results[sku] = ({"ok": True, "name": doc.get("name") or "", "brand": doc.get("brand") or "",
+                             "status": doc.get("status") or "", "image": _main_image(doc)} if doc else {"ok": False})
+        return jsonify({"ok": True, "results": results})
+
+    def _items_by_sku(skus):
+        projection = {"sku": 1, "name": 1, "brand": 1, "status": 1,
+                      "shopify_details.featured_image": 1, "shopify_details.product_id": 1}
+        if session.get("role") == ROLE_MANAGEMENT:
+            found = real_items.find({"sku": {"$in": skus}, "ownership": OWNERSHIP_MANAGEMENT}, projection)
+        else:
+            found = items.find({"sku": {"$in": skus}}, projection)
+        return {doc.get("sku"): doc for doc in found}
+
+    def _main_image(doc, width=300):
+        """The product's main photo on the website (Shopify CDN, resized by the CDN)."""
+        url = ((doc or {}).get("shopify_details") or {}).get("featured_image") or ""
+        if url and "cdn.shopify.com" in url:
+            url += ("&" if "?" in url else "?") + f"width={width}"
+        return url
+
+    def _can_push():
+        return session.get("role") in (ROLE_ADMIN, ROLE_STAFF)
+
+    @app.get("/media/model-index")
+    @require_roles(*ALL_ROLES)
+    def media_model_index():
+        """Items with on-body photos, newest first, with their Shopify status (one page)."""
+        store, error = _store_or_error()
+        if error:
+            return _json_error(error, 503)
+        per_page = 15
+        page = max(1, request.args.get("page", 1, type=int))
+        try:
+            rows = model_index(store)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Listing on-body index failed")
+            return _json_error(f"读取失败：{exc}", 502)
+        by_sku = _items_by_sku([r["sku"] for r in rows])
+        rows = [r for r in rows if r["sku"] in by_sku]          # also hides other owners' items from Management
+        pages = max(1, -(-len(rows) // per_page))
+        page = min(page, pages)
+        shown = rows[(page - 1) * per_page: page * per_page]
+
+        product_ids = [((by_sku[r["sku"]].get("shopify_details") or {}).get("product_id")) for r in shown]
+        shopify_error = ""
+        try:
+            media_by_product = model_photos.product_media([p for p in product_ids if p])
+        except Exception as exc:  # noqa: BLE001 - the list still works without Shopify
+            logger.warning("Shopify status failed: %s", exc)
+            media_by_product, shopify_error = {}, f"Shopify 状态读取失败：{exc}"
+
+        out = []
+        for row, product_id in zip(shown, product_ids):
+            doc = by_sku[row["sku"]]
+            media = media_by_product.get(product_id) if product_id and not shopify_error else None
+            files = []
+            for obj in model_files(store, row["sku"]):
+                status = model_photos.photo_status(file_token(obj["key"]), product_id, media)
+                files.append({"key": obj["key"], "size": obj["size"],
+                              "name": obj["key"].rsplit("/", 1)[-1].split("-", 3)[-1],
+                              "thumb": store.get_url(obj["key"], THUMB_PROCESS),
+                              "preview": store.get_url(obj["key"], PREVIEW_PROCESS), **status})
+            if not files:
+                continue
+            out.append({"sku": row["sku"], "at": row["at"], "name": doc.get("name") or "", "brand": doc.get("brand") or "",
+                        "image": _main_image(doc), "on_shopify_product": bool(product_id),
+                        "shopify_checked": media is not None, "files": files})
+        return jsonify({"ok": True, "page": page, "pages": pages, "total": len(rows), "items": out,
+                        "shopify_error": shopify_error, "can_push": _can_push()})
+
+    @app.post("/media/model-index/rebuild")
+    @require_roles(ROLE_ADMIN)
+    def media_model_index_rebuild():
+        store, error = _store_or_error()
+        if error:
+            return _json_error(error, 503)
+        try:
+            added = rebuild_model_index(store)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Rebuilding on-body index failed")
+            return _json_error(f"扫描失败：{exc}", 502)
+        return jsonify({"ok": True, "added": added})
+
+    @app.post("/media/<sku>/shopify-push")
+    @require_roles(ROLE_ADMIN, ROLE_STAFF)
+    def media_shopify_push(sku):
+        item = _item_or_404(sku)
+        store, error = _store_or_error()
+        if error:
+            return _json_error(error, 503)
+        body = request.get_json(silent=True) or {}
+        keys = [str(k) for k in (body.get("keys") or [])][:10]
+        product_id = (item.get("shopify_details") or {}).get("product_id")
+        try:
+            result = model_photos.push(store, item["sku"], product_id, keys)
+        except model_photos.PushError as exc:
+            return _json_error(str(exc))
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Pushing on-body photos to Shopify failed for %s", item["sku"])
+            return _json_error(f"传到 Shopify 失败：{exc}", 502)
+        logger.info("On-body photos pushed to Shopify by %s: %s %s", session.get("username"), item["sku"], keys)
+        return jsonify({"ok": True, **result})
 
     @app.get("/media/<sku>")
     @require_roles(*ALL_ROLES)
@@ -139,6 +273,11 @@ def register(app, items, management_items=None):
         except Exception as exc:  # noqa: BLE001
             logger.exception("Completing upload failed for %s", key)
             return _json_error(f"上传收尾失败：{exc}", 502)
+        if key.split("/")[-2] == "model":
+            try:
+                mark_model(store, item["sku"])
+            except Exception:  # noqa: BLE001 - only the "items with on-body photos" list is affected
+                logger.warning("Marking on-body photos failed for %s", item["sku"], exc_info=True)
         return jsonify({"ok": True, "key": key})
 
     @app.post("/media/<sku>/abort")
@@ -172,6 +311,11 @@ def register(app, items, management_items=None):
         except Exception as exc:  # noqa: BLE001
             logger.exception("Deleting media failed for %s", key)
             return _json_error(f"删除失败：{exc}", 502)
+        if key.split("/")[-2] == "model":
+            try:
+                unmark_model_if_empty(store, item["sku"])
+            except Exception:  # noqa: BLE001
+                logger.warning("Updating on-body index failed for %s", item["sku"], exc_info=True)
         logger.info("Media deleted by %s: %s", session.get("username"), key)
         return jsonify({"ok": True})
 
