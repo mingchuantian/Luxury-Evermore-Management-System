@@ -22,8 +22,8 @@ function line(label, value, cls) {
 }
 
 function render() {
-  chrome.storage.local.get({ status: {}, queue: [], token: "", paused: false, autoOpen: false, opened: [] },
-    ({ status, queue, token, paused, autoOpen, opened }) => {
+  chrome.storage.local.get({ status: {}, queue: [], token: "", paused: false, autoOpen: false, opened: [], lastSweep: null },
+    ({ status, queue, token, paused, autoOpen, opened, lastSweep }) => {
       const page = status.page_state || {};
       const [label, cls] = PAGE_LABELS[page.page] || ["没检测到 WhatsApp 网页", "bad"];
       const dayAgo = Date.now() - 24 * 3600 * 1000;
@@ -42,6 +42,9 @@ function render() {
           `<li>${o.ok ? "✓" : "<span class='bad'>✗</span>"} ${esc(o.title)} <span class="muted">· ${REASONS[o.reason] || ""}${o.note ? " · " + esc(o.note) : ""} · ${ago(o.at)}</span>` +
           (o.ok ? "" : `<br><span class="bad small">${esc(o.error || "失败")}</span>`) + "</li>").join("") + "</ul>";
       }
+      if (lastSweep) html += line("最近补录", lastSweep.error ? `<span class="bad">失败：${esc(lastSweep.error)}</span>`
+        : `${ago(lastSweep.at)} · 列表 ${lastSweep.seen} 个，排进 ${lastSweep.queued} 个`);
+      if (status.last_reset_at) html += line("服务器清空记录", ago(status.last_reset_at));
       if (status.last_reload_at) html += line("最近自动刷新", `${ago(status.last_reload_at)}`);
       if (status.last_reload_reason) html += `<p class="muted small">刷新原因：${esc(status.last_reload_reason)}</p>`;
       if (status.last_error) html += `<p class="bad">上传失败：${esc(status.last_error)}（${ago(status.last_error_at)}）</p>`;
@@ -68,7 +71,8 @@ $("openNow").addEventListener("click", () => {
 $("sweepBtn").addEventListener("click", () => {
   $("out").textContent = "正在翻看对话列表…";
   chrome.runtime.sendMessage({ type: "sweep" }, (r) => {
-    $("out").textContent = r && r.ok ? `列表里 ${r.seen} 个对话，${r.queued} 个排进补录（有未读的先跳过，等手机上看过再录）。会一个一个打开，期间别动这台电脑的 WhatsApp 网页。` : ((r && r.message) || "没成功");
+    if (chrome.runtime.lastError) r = { ok: false, message: "插件后台没有回应，请在 chrome://extensions 重新加载插件后再试" };
+    $("out").textContent = r && r.ok ? "开始补录：先翻一遍对话列表，再一个一个打开（有未读的先跳过，等手机上看过再录）。期间别动这台电脑的 WhatsApp 网页。" : ((r && r.message) || "没成功");
     render();
   });
 });

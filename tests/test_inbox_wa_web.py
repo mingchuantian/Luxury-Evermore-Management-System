@@ -247,6 +247,25 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(self.colls.messages.count_documents({}), 0)
         self.assertEqual(self.colls.events.find_one({})["parse"]["unhandled"], ["no_content"])
 
+    def test_wipe_starts_over_and_refuses_old_queued_uploads(self):
+        self.send(batch(item("3EB0A"), item("3EB0B", from_me=True)))
+        self.send(batch())                                                                  # heartbeat
+        self.colls.conversations.insert_one({"_id": "ig:1:2", "channel": "instagram"})
+        result = inbox_wa_web.wipe(self.colls, by="ming")
+        self.assertEqual((result["messages_removed"], result["conversations_removed"], result["uploads_removed"]), (2, 1, 1))
+        self.assertEqual(self.colls.messages.count_documents({}), 0)
+        self.assertEqual([c["_id"] for c in self.colls.conversations.find({})], ["ig:1:2"])
+        self.assertEqual(self.colls.events.count_documents({"kind": inbox_wa_web.KIND_HEARTBEAT}), 1)
+        # the computer still had old items queued: refused; the reset time is handed back
+        response = self.send(batch(item("3EB0C")))
+        data = response.get_json()
+        self.assertEqual((data["messages"], data["dropped"]), (0, 1))
+        self.assertTrue(data["reset_at"].endswith("Z"))
+        self.assertEqual(self.colls.messages.count_documents({}), 0)
+        # looked at after the wipe: recorded
+        later = (inbox.utc_now() + timedelta(seconds=5)).isoformat() + "Z"
+        self.assertEqual(self.send(batch(item("3EB0D", seen_at=later))).get_json()["messages"], 1)
+
     def test_rebuild_redoes_web_capture_from_raw_batches(self):
         self.send(batch(item("3EB0A"), item("3EB0B", from_me=True)))
         # data written by an older, buggy parser: wrong conversation

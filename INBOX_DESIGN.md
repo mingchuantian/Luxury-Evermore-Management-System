@@ -161,8 +161,12 @@
 - 只有 Admin 能用。有自己的登录（`/inbox/w/login`），“记住这台设备 30 天”，每次使用顺延；只对 `/inbox` 有效，系统其它页面仍是 20 分钟无操作退出。
 - 每次请求都重新查 `users`：账号被删或不再是 Admin，工作台立即进不去。
 - 同一分钟的 WhatsApp 消息靠 `capture_seq` 排先后：每次读取都按页面上的顺序重写（最近一次读取为准）。
-- **重建**：`客服消息接入` 页面的“重建 WhatsApp 网页记录”（`POST /inbox/setup/rebuild-wa-web`）删除所有 `source = web_capture`
-  的消息和因此变空的 WhatsApp 对话，再按时间顺序用当前解析器重新解析全部原始批次。原始事件不动；Instagram 和官方 API 的数据不动。
+- **清空**：`客服消息接入` 页面的“清空 WhatsApp 网页记录”（`POST /inbox/setup/wipe-wa-web`，要输入“清空”确认）永久删除
+  所有 `source = web_capture` 的消息、因此变空的 WhatsApp 对话、以及 `kind = wa_web_capture` 的原始上传；心跳、设备状态、
+  Instagram 和官方 API 的数据不动。同时写一条 `kind = wa_web_reset` 的事件（`body.by` = 谁清的，及删除数量）作为分界线：
+  之后上传里 `seen_at` 早于它的条目（电脑上还在排队的旧内容）一律丢弃，接口回复带 `reset_at`；插件看到新的 `reset_at`
+  就清掉排队中的旧内容、忘记“已经上传过什么”，再点“全部补录”即可从头完整记录。
+- **重建**（只有接口，没有按钮）：`POST /inbox/setup/rebuild-wa-web` 删除解析结果后用当前解析器重新解析全部原始上传，原始上传不动。
 
 ### `inbox_sessions` — 工作台记住的设备（一台一条）
 

@@ -10,7 +10,7 @@
 import json
 import logging
 
-from flask import abort, jsonify, render_template, request
+from flask import abort, jsonify, render_template, request, session
 
 from .. import inbox
 from .. import inbox_wa_web
@@ -105,6 +105,10 @@ def register(app, colls: "inbox.Collections", config_factory=inbox.Config):
         items = body.get("items") or []
         if not isinstance(items, list) or len(items) > inbox_wa_web.MAX_ITEMS:
             return jsonify({"ok": False, "message": "bad items"}), 400
+        reset_at = inbox_wa_web.last_reset(colls)
+        items, dropped = inbox_wa_web.drop_before_reset(items, reset_at)
+        if dropped:
+            body = dict(body, items=items, dropped_before_reset=dropped)
         kind = inbox_wa_web.KIND_CAPTURE if items else inbox_wa_web.KIND_HEARTBEAT
         try:
             inbox_wa_web.record_device(colls, device, body, has_items=bool(items))
@@ -120,7 +124,8 @@ def register(app, colls: "inbox.Collections", config_factory=inbox.Config):
         else:
             colls.events.update_one({"_id": event_id}, {"$set": {"parse": {
                 "status": "ignored", "parser_version": inbox.PARSER_VERSION, "at": inbox.utc_now()}}})
-        return jsonify({"ok": True, "messages": stored})
+        return jsonify({"ok": True, "messages": stored, "dropped": dropped,
+                        "reset_at": reset_at.isoformat() + "Z" if reset_at else None})
 
     # --------------------------------------------------------------- admin
     @app.get("/inbox/setup")
@@ -176,6 +181,11 @@ def register(app, colls: "inbox.Collections", config_factory=inbox.Config):
     @require_roles(ROLE_ADMIN)
     def inbox_setup_reprocess():
         return jsonify({"ok": True, "result": inbox.reprocess_events(colls)})
+
+    @app.post("/inbox/setup/wipe-wa-web")
+    @require_roles(ROLE_ADMIN)
+    def inbox_setup_wipe_wa_web():
+        return jsonify({"ok": True, "result": inbox_wa_web.wipe(colls, by=session.get("username") or "")})
 
     @app.post("/inbox/setup/rebuild-wa-web")
     @require_roles(ROLE_ADMIN)

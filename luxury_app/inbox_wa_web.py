@@ -40,6 +40,7 @@ from . import inbox
 
 PROVIDER = "wa_web_ext"
 KIND_CAPTURE = "wa_web_capture"
+KIND_RESET = "wa_web_reset"         # marker: everything recorded before this was wiped
 KIND_HEARTBEAT = "wa_web_heartbeat"
 SOURCE_WEB_CAPTURE = "web_capture"
 MAX_ITEMS = 500
@@ -459,6 +460,44 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
         touched.add(conv)
     for conv in touched:
         recompute_conversation(colls, conv)
+
+
+def last_reset(colls: "inbox.Collections") -> Optional[datetime]:
+    """When WhatsApp Web records were last wiped (None = never)."""
+    doc = colls.events.find_one({"provider": PROVIDER, "kind": KIND_RESET}, {"received_at": 1},
+                                sort=[("received_at", -1)])
+    return doc.get("received_at") if doc else None
+
+
+def drop_before_reset(items: List[Any], reset_at: Optional[datetime]) -> Tuple[List[Any], int]:
+    """Items the computer looked at before the last wipe (still waiting in its upload queue) are
+    not wanted any more."""
+    if not reset_at:
+        return list(items), 0
+    kept = [i for i in items if not (isinstance(i, dict) and (inbox._from_iso(i.get("seen_at")) or reset_at) < reset_at)]
+    return kept, len(items) - len(kept)
+
+
+def wipe(colls: "inbox.Collections", by: str = "", now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Start WhatsApp Web recording from scratch: delete every message, conversation and raw upload
+    that came from the browser extension, and note the time, so older uploads still queued on a
+    computer are refused and the extension knows to record everything again. Heartbeats, device
+    state, Instagram and official-API data are not touched."""
+    now = now or inbox.utc_now()
+    counts: Dict[str, Any] = {"messages_removed": colls.messages.delete_many({"source": SOURCE_WEB_CAPTURE}).deleted_count}
+    convs = 0
+    for conv in colls.conversations.find({"channel": inbox.CHANNEL_WHATSAPP}, {"_id": 1}):
+        if not colls.messages.count_documents({"conversation_id": conv["_id"]}, limit=1):
+            colls.conversations.delete_one({"_id": conv["_id"]})
+            convs += 1
+    counts["conversations_removed"] = convs
+    counts["uploads_removed"] = colls.events.delete_many({"provider": PROVIDER, "kind": KIND_CAPTURE}).deleted_count
+    event_id = inbox.record_event(colls, provider=PROVIDER, channel=inbox.CHANNEL_WHATSAPP, kind=KIND_RESET,
+                                  body={"by": by, **counts}, now=now)
+    colls.events.update_one({"_id": event_id}, {"$set": {"parse": {
+        "status": "ignored", "parser_version": inbox.PARSER_VERSION, "at": now}}})
+    counts["reset_at"] = now.isoformat() + "Z"
+    return counts
 
 
 def rebuild(colls: "inbox.Collections") -> Dict[str, int]:

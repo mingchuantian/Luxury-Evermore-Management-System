@@ -760,8 +760,20 @@
       return true;
     }
     if (message.type === "sweep") {
-      sweep(80, true).then((r) => { reply({ ok: true, ...r }); openNext(true); });
-      return true;
+      // Answer at once (walking the list takes a while); the result goes to storage for the popup.
+      reply({ ok: true, started: true });
+      sweep(80, true)
+        .then((r) => chrome.storage.local.set({ lastSweep: { ...r, at: new Date().toISOString() } }).then(() => openNext(true)))
+        .catch((e) => chrome.storage.local.set({ lastSweep: { error: String(e && e.message || e), at: new Date().toISOString() } }));
+      return false;
+    }
+    if (message.type === "forget") {
+      sentMessages.clear();
+      handledStamp.clear();
+      rowState.forEach((v, title) => handledStamp.set(title, v.ts));   // no wave of re-opens: 全部补录 does that
+      lastOpenedAt.clear();
+      reply({ ok: true });
+      return false;
     }
     if (message.type === "diagnostics") {
       reply({ ok: true, text: diagnostics() });

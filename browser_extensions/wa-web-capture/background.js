@@ -49,7 +49,26 @@ async function post(path, body) {
   if (!response.ok || data.ok === false) {
     throw new Error((data && data.message) || `服务器返回 ${response.status}`);
   }
+  if (data.reset_at) await applyReset(data.reset_at);
   return data;
+}
+
+// The records were wiped on the server ("清空 WhatsApp 网页记录"): drop what is still queued from
+// before, and make the page forget what it already sent, so the next look records everything again.
+async function applyReset(resetAt) {
+  const { resetAt: known } = await chrome.storage.local.get("resetAt");
+  if (known === resetAt) return;
+  await chrome.storage.local.set({ resetAt });
+  await chrome.storage.local.remove("deep");
+  await setStatus({ last_reset_at: resetAt, total_messages: 0, total_sent: 0 });
+  for (const tab of await waTabs()) {
+    chrome.tabs.sendMessage(tab.id, { type: "forget" }, () => void chrome.runtime.lastError);
+  }
+}
+
+function before(item, resetAt) {
+  const seen = Date.parse((item && item.seen_at) || "");
+  return !!resetAt && !Number.isNaN(seen) && seen < Date.parse(resetAt);
 }
 
 // ------------------------------------------------------------------ captures
@@ -66,7 +85,9 @@ async function flush() {
   flushing = true;
   try {
     for (;;) {
-      const { queue = [] } = await chrome.storage.local.get("queue");
+      const { queue: all = [], resetAt = null } = await chrome.storage.local.get(["queue", "resetAt"]);
+      const queue = all.filter((entry) => !before(entry.item, resetAt));
+      if (queue.length !== all.length) await chrome.storage.local.set({ queue });
       if (!queue.length) break;
       // One request = one WhatsApp number (each Chrome profile normally watches one number).
       const wid = JSON.stringify(queue[0].context.account || {});
@@ -207,11 +228,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         else reply(r || { ok: false });
       });
     } else if (message.type === "sweep") {
+      await report(true);            // picks up a wipe on the server first
       const tabs = await waTabs();
-      if (!tabs.length) return reply({ ok: false, message: "没找到 WhatsApp 网页标签页" });
+      if (!tabs.length) return reply({ ok: false, message: "没找到 WhatsApp 网页标签页，先打开 web.whatsapp.com" });
       chrome.tabs.sendMessage(tabs[0].id, { type: "sweep" }, (r) => {
-        if (chrome.runtime.lastError) reply({ ok: false, message: "WhatsApp 网页需要刷新一下" });
-        else reply(r || { ok: false });
+        if (chrome.runtime.lastError) reply({ ok: false, message: "插件刚更新过，请把 WhatsApp 网页刷新一下（F5）再点" });
+        else reply(r || { ok: false, message: "WhatsApp 网页没有回应，刷新一下再试" });
       });
     } else if (message.type === "open-now") {
       const tabs = await waTabs();

@@ -31,7 +31,7 @@
     <button type="button" class="btn" id="btn-backfill">开始导入</button>
     <button type="button" class="btn" id="btn-profiles">补全客人资料</button>
     <button type="button" class="btn" id="btn-reprocess">重新解析未成功的记录</button>
-    <button type="button" class="btn" id="btn-rebuild-wa">重建 WhatsApp 网页记录</button>
+    <button type="button" class="btn" id="btn-wipe-wa" style="color:#a3261b; border-color:#a3261b;">清空 WhatsApp 网页记录</button>
   </div>
   <div id="tool-out" class="muted" style="margin-top:10px; white-space:pre-wrap;"></div>
 
@@ -135,12 +135,18 @@
     const r = data.result || {};
     toolOut.textContent = data.ok ? `处理 ${r.events || 0} 条：成功 ${r.ok || 0}，失败 ${r.error || 0}，忽略 ${r.ignored || 0}` : "失败";
   };
-  document.getElementById("btn-rebuild-wa").onclick = async () => {
-    if (!confirm("清掉插件记录的 WhatsApp 消息和对话，再用保存着的原始记录重新整理一遍？\n原始记录不会删；Instagram 不受影响。")) return;
-    toolOut.textContent = "重建中…";
-    const data = await post("/inbox/setup/rebuild-wa-web", {});
+  document.getElementById("btn-wipe-wa").onclick = async () => {
+    const typed = prompt("这会永久删除插件记录的所有 WhatsApp 消息、对话和原始上传记录，无法恢复。\n"
+      + "Instagram 和其它数据不受影响。之后在插件里点“全部补录”从头记录。\n\n确定的话请输入：清空");
+    if (typed === null) return;
+    if (typed.trim() !== "清空") { toolOut.textContent = "没有输入“清空”，已取消。"; return; }
+    toolOut.textContent = "清空中…";
+    const data = await post("/inbox/setup/wipe-wa-web", {});
     const r = data.result || {};
-    toolOut.textContent = data.ok ? `完成：清掉 ${r.messages_removed || 0} 条消息、${r.conversations_removed || 0} 个对话；重新整理 ${r.batches || 0} 批原始记录，现在有 ${r.messages_now || 0} 条消息、${r.conversations_now || 0} 个 WhatsApp 对话。缺的部分请在插件里点“全部补录”。` : (data.message || "失败");
+    toolOut.textContent = data.ok
+      ? `已清空：${r.messages_removed || 0} 条消息、${r.conversations_removed || 0} 个对话、${r.uploads_removed || 0} 批原始上传。\n`
+        + "插件下次联络服务器时会自动丢掉排队中的旧内容。现在去插件里点“全部补录”，从头记录。"
+      : (data.message || "失败");
   };
 </script>
 {% endblock %}
