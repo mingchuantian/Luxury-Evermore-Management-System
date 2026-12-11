@@ -7,6 +7,7 @@ from ..shopify_files import (
     ShopifyFileUploadError,
     create_shopify_content_file,
     create_staged_image_upload,
+    file_statuses,
 )
 from ..shopify_maintenance import (
     ShopifyAuthenticationError,
@@ -81,8 +82,8 @@ def register(app):
     def shopify_files_bulk_upload_complete():
         payload = request.get_json(silent=True) or {}
         try:
-            signed = signer.loads(
-                payload.get("upload_token") or "", max_age=30 * 60
+            signed, issued_at = signer.loads(
+                payload.get("upload_token") or "", max_age=30 * 60, return_timestamp=True
             )
         except (BadSignature, SignatureExpired):
             return jsonify({
@@ -91,7 +92,9 @@ def register(app):
             }), 400
         try:
             result = create_shopify_content_file(
-                signed.get("resource_url"), signed.get("metadata") or {}
+                signed.get("resource_url"), signed.get("metadata") or {},
+                retry_since=issued_at if payload.get("retry") else None,
+                wait=payload.get("wait") is not False,
             )
         except ValueError as exc:
             return jsonify({"ok": False, "message": str(exc)}), 400
@@ -107,3 +110,16 @@ def register(app):
                 message = "Unexpected Shopify file creation error. Retry this image."
             return jsonify({"ok": False, "message": message}), 502
         return jsonify({"ok": True, **result})
+
+    @app.post("/shopify/files/bulk-upload/status")
+    def shopify_files_bulk_upload_status():
+        payload = request.get_json(silent=True) or {}
+        ids = payload.get("ids") or []
+        if not isinstance(ids, list) or len(ids) > 1000:
+            return jsonify({"ok": False, "message": "Invalid file list."}), 400
+        try:
+            statuses = file_statuses(ids)
+        except Exception as exc:  # noqa: BLE001 – only a status check; nothing to undo
+            logger.warning("Shopify file status check failed: %s", exc)
+            return jsonify({"ok": False, "message": "Could not check Shopify processing status."}), 502
+        return jsonify({"ok": True, "statuses": statuses})

@@ -46,7 +46,8 @@ def require_login(app, users_coll, idle_minutes: int = 20):
     """
     Global login guard + idle timeout.
     Exempt routes: /login, /logout, /setup, /favicon.ico, static and the
-    shared schedule (/schedule/<secret token>, checked by its own routes).
+    shared schedule (/schedule/<secret token>, checked by its own routes) and the
+    Meta webhook (/meta/webhook, signature-checked by its own route).
     """
     idle_delta = timedelta(minutes=idle_minutes)
 
@@ -61,6 +62,9 @@ def require_login(app, users_coll, idle_minutes: int = 20):
             return None
         # Shared appointment schedule: the secret token in the link is checked by the route itself.
         if path.startswith("/schedule/"):
+            return None
+        # Meta webhook: every request is checked against the app secret signature by the route.
+        if path == "/meta/webhook":
             return None
         # Require session
         if not session.get("user_id"):

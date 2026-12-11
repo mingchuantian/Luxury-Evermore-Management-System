@@ -1,0 +1,109 @@
+{% extends "layout.html" %}
+{% block content %}
+<div style="max-width: 900px;">
+  <h2>客服消息接入（Instagram）</h2>
+  <p class="muted">这里只用来接通和检查。客人私信会实时存进系统；正式的客服工作台以后在这个基础上做。</p>
+
+  <h3>1. 服务器配置</h3>
+  <table class="table" style="max-width:560px;">
+    {% for name, ok in status.items() %}
+    <tr><td><code>{{ name }}</code></td>
+        <td>{% if ok %}<span style="color:#1b7f3b;">✓ 已设置</span>{% elif name in ("META_IG_ACCOUNT_ID", "META_APP_ID") %}<span class="muted">可选</span>{% else %}<span style="color:#b00020;">✗ 未设置</span>{% endif %}</td></tr>
+    {% endfor %}
+    <tr><td>媒体备份到 OSS</td><td>{% if media_ready %}<span style="color:#1b7f3b;">✓ 可用</span>{% else %}<span class="muted">OSS 未配置，图片只保存 Meta 的临时链接</span>{% endif %}</td></tr>
+  </table>
+  <p class="muted" style="font-size:13px;">在 Meta 开发者后台 → Webhooks 里填写的回调网址：</p>
+  <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+    <input type="text" readonly value="{{ callback_url }}" style="flex:1 1 420px; min-height:36px;" onclick="this.select()">
+    <button type="button" class="btn" data-copy="{{ callback_url }}">COPY</button>
+  </div>
+
+  <h3 style="margin-top:24px;">2. 检查连接</h3>
+  <div style="display:flex; gap:8px; flex-wrap:wrap;">
+    <button type="button" class="btn" id="btn-check">检查连接</button>
+    <button type="button" class="btn" id="btn-subscribe">订阅主页消息推送</button>
+  </div>
+  <div id="check-out" style="margin-top:10px;"></div>
+
+  <h3 style="margin-top:24px;">3. 导入已有私信</h3>
+  <p class="muted" style="font-size:13px;">Meta 只提供每个对话最近 20 条消息。可以重复点，已经导入的不会重复。</p>
+  <div style="display:flex; gap:8px; flex-wrap:wrap;">
+    <button type="button" class="btn" id="btn-backfill">开始导入</button>
+    <button type="button" class="btn" id="btn-profiles">补全客人资料</button>
+    <button type="button" class="btn" id="btn-reprocess">重新解析未成功的记录</button>
+  </div>
+  <div id="tool-out" class="muted" style="margin-top:10px; white-space:pre-wrap;"></div>
+
+  <h3 style="margin-top:24px;">4. 数据</h3>
+  <p>原始事件 {{ stats.events }}（解析失败 {{ stats.events_failed }}）· 消息 {{ stats.messages }} · 对话 {{ stats.conversations }}
+    {% if stats.last_event_at %}· 最近收到 {{ stats.last_event_at|dt8 }}{% endif %}</p>
+  {% if conversations %}
+  <table class="table">
+    <thead><tr><th>客人</th><th>最近一条</th><th>时间</th><th>收/发</th></tr></thead>
+    <tbody>
+    {% for c in conversations %}
+      <tr>
+        <td>{{ display_name(c) }}{% if c.customer.name and c.customer.username %}<div class="muted" style="font-size:12px;">{{ c.customer.name }}</div>{% endif %}</td>
+        <td style="max-width:420px;">{% if c.last_message %}{% if c.last_message.direction == "out" %}<span class="muted">我们：</span>{% endif %}{{ c.last_message.text or ("[" ~ (c.last_message.type or "消息") ~ "]") }}{% endif %}</td>
+        <td style="white-space:nowrap;">{{ c.last_message_at|dt8 }}</td>
+        <td>{{ c.counts["in"] }}/{{ c.counts["out"] }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">还没有消息。</p>
+  {% endif %}
+</div>
+<script>
+  const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
+  async function post(url, body) {
+    const r = await fetch(url, {method: "POST", headers: {"X-CSRF-Token": csrf, "Content-Type": "application/json"},
+                                body: JSON.stringify(body || {})});
+    return r.json().catch(() => ({ok: false, message: "HTTP " + r.status}));
+  }
+  const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const checkOut = document.getElementById("check-out");
+  const toolOut = document.getElementById("tool-out");
+
+  document.getElementById("btn-check").onclick = async () => {
+    checkOut.textContent = "检查中…";
+    const data = await post("/inbox/setup/check");
+    checkOut.innerHTML = (data.steps || []).map(s =>
+      `<div style="margin:4px 0;"><b style="color:${s.ok ? "#1b7f3b" : "#b00020"}">${s.ok ? "✓" : "✗"} ${esc(s.name)}</b>
+       <div class="muted" style="white-space:pre-wrap; font-size:13px;">${esc(s.detail)}</div></div>`).join("")
+      || esc(data.message || "失败");
+  };
+  document.getElementById("btn-subscribe").onclick = async () => {
+    checkOut.textContent = "订阅中…";
+    const data = await post("/inbox/setup/subscribe");
+    checkOut.innerHTML = `<div style="white-space:pre-wrap; color:${data.ok ? "#1b7f3b" : "#b00020"}">${esc(data.message)}</div>`;
+  };
+  document.getElementById("btn-backfill").onclick = async (ev) => {
+    ev.target.disabled = true;
+    let after = "", convs = 0, msgs = 0;
+    try {
+      for (let round = 0; round < 400; round++) {
+        toolOut.textContent = `导入中… 已处理 ${convs} 个对话、${msgs} 条消息`;
+        const data = await post("/inbox/setup/backfill", {after});
+        if (!data.ok) { toolOut.textContent = `已处理 ${convs} 个对话、${msgs} 条消息后停止：\n${data.message}`; return; }
+        convs += data.conversations; msgs += data.messages;
+        if (!data.next) break;
+        after = data.next;
+      }
+      toolOut.textContent = `完成：${convs} 个对话、${msgs} 条消息。刷新页面查看。`;
+    } finally { ev.target.disabled = false; }
+  };
+  document.getElementById("btn-profiles").onclick = async () => {
+    toolOut.textContent = "补全中…";
+    const data = await post("/inbox/setup/profiles");
+    toolOut.textContent = data.ok ? `更新了 ${data.updated} 位客人${data.failed ? `，${data.failed} 位失败` : ""}（每次最多 30 位，可再点）` : (data.message || "失败");
+  };
+  document.getElementById("btn-reprocess").onclick = async () => {
+    toolOut.textContent = "处理中…";
+    const data = await post("/inbox/setup/reprocess");
+    const r = data.result || {};
+    toolOut.textContent = data.ok ? `处理 ${r.events || 0} 条：成功 ${r.ok || 0}，失败 ${r.error || 0}，忽略 ${r.ignored || 0}` : "失败";
+  };
+</script>
+{% endblock %}

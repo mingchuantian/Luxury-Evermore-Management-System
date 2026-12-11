@@ -41,9 +41,9 @@
 
   <div class="msg">
     {% if management_ui %}
-      Keep this page open while uploading. Up to three images run at once; failed images can be retried separately. Shopify Content files are publicly accessible, so do not upload confidential or customer information.
+      Images are added to Shopify in the order you selected them; a failed image is retried on the spot. If you switch to another app, uploading pauses and continues when you come back. Shopify Content files are publicly accessible, so do not upload confidential or customer information.
     {% else %}
-      上传过程中请保持本页面打开。系统最多同时处理 3 张，失败图片可以单独重试。Shopify Content 文件可公开访问，请勿上传机密资料或客户个人信息。
+      图片会严格按你选择的顺序写入 Shopify；某张失败会当场自动重试，不会排到最后。中途切到别的 App 会自动暂停，回到本页面后接着传。Shopify Content 文件可公开访问，请勿上传机密资料或客户个人信息。
     {% endif %}
   </div>
 
@@ -59,6 +59,16 @@
     <button class="btn" id="start-upload" type="button" disabled>{{ "Start Upload" if management_ui else "开始上传" }}</button>
     <button class="btn" id="retry-upload" type="button" disabled>{{ "Retry Failed" if management_ui else "重试失败图片" }}</button>
     <button class="btn" id="clear-list" type="button" disabled>{{ "Clear List" if management_ui else "清空列表" }}</button>
+  </div>
+
+  <div class="msg" id="upload-paused" hidden style="border-color:#c98b2b; background:#fff8ec;">
+    <b id="paused-title"></b>
+    <div id="paused-text" style="margin:6px 0; overflow-wrap:anywhere;"></div>
+    <div class="muted" id="paused-hint" style="font-size:13px;"></div>
+    <div class="upload-actions" style="margin-bottom:0;">
+      <button class="btn" id="paused-retry" type="button"></button>
+      <button class="btn" id="paused-skip" type="button"></button>
+    </div>
   </div>
 
   <div class="overall-progress" aria-label="overall upload progress"><span id="overall-progress-bar"></span></div>
@@ -92,10 +102,23 @@
     "badType": "Unsupported image type" if management_ui else "不支持的图片格式",
     "tooLarge": "Exceeds 20 MB" if management_ui else "超过 20 MB",
     "duplicate": "Already in the list" if management_ui else "已在列表中",
-    "complete": "Upload complete" if management_ui else "本次上传完成"
+    "complete": "Upload complete" if management_ui else "本次上传完成",
+    "queued": "Uploaded, waiting for its turn in Shopify" if management_ui else "已上传，按顺序等待写入",
+    "retrying": "Retrying" if management_ui else "自动重试中",
+    "pausedTitle": "Paused to keep the order" if management_ui else "为保持顺序已暂停",
+    "pausedText": "still failed after automatic retries:" if management_ui else "自动重试后仍然失败：",
+    "pausedHint": "Images after it wait so the order in Shopify stays the same." if management_ui else "后面的图片会先等着，这样 Shopify 里的顺序不会乱。",
+    "retryNow": "Try again" if management_ui else "再试一次",
+    "skip": "Skip it and continue" if management_ui else "跳过这张，继续后面的",
+    "skipped": "Skipped. Retrying it later puts it at the end." if management_ui else "已跳过。之后用“重试失败图片”再传，会排在最后。",
+    "background": "Paused while this page is in the background" if management_ui else "页面在后台，回来后自动继续",
+    "offline": "Waiting for the network" if management_ui else "等待网络恢复",
+    "checking": "Checking Shopify processing…" if management_ui else "正在确认 Shopify 处理结果…",
+    "processFailed": "Shopify could not process this image. Retrying it puts it at the end." if management_ui else "Shopify 处理这张图失败。用“重试失败图片”重传，会排在最后。"
   })|tojson }};
   const stageEndpoint = {{ url_for("shopify_files_bulk_upload_stage")|tojson }};
   const completeEndpoint = {{ url_for("shopify_files_bulk_upload_complete")|tojson }};
+  const statusEndpoint = {{ url_for("shopify_files_bulk_upload_status")|tojson }};
   const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
   const input = document.getElementById("image-input");
   const dropzone = document.getElementById("upload-dropzone");
@@ -188,7 +211,9 @@
     let data = {};
     try { data = await response.json(); } catch (_) {}
     if (!response.ok || !data.ok) {
-      throw new Error(data.message || `HTTP ${response.status}`);
+      const error = new Error(data.message || `HTTP ${response.status}`);
+      error.ambiguous = !data.message;     // e.g. a gateway timeout: the outcome is unknown
+      throw error;
     }
     return data;
   }
@@ -241,40 +266,140 @@
     }
   }
 
-  async function uploadOne(entry) {
-    entry.state = "uploading";
-    entry.progress = 2;
-    entry.message = ui.requesting;
+  // Order: Shopify lists Content files by when they were created, so images are
+  // created (fileCreate) strictly one after another in the order they were chosen.
+  // The slow part, sending the bytes, still runs three at a time and may run a few
+  // images ahead. A failed image is retried on the spot; if it keeps failing the
+  // queue pauses and asks, instead of letting it fall to the end.
+  const PARALLEL_TRANSFERS = 3;
+  const LOOKAHEAD = 6;                       // bytes may be sent this many images ahead
+  const ATTEMPTS = 3;                        // per step, before giving up
+  const BACKOFF_MS = [0, 2000, 6000];
+  const TOKEN_MAX_MS = 25 * 60 * 1000;       // the server accepts upload tokens for 30 minutes
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let waiters = [];
+  const changed = () => new Promise(resolve => waiters.push(resolve));
+  function notifyChanged() { const list = waiters; waiters = []; list.forEach(resolve => resolve()); }
+
+  function show(entry, progress, message) {
+    entry.progress = progress;
+    entry.message = message;
     updateRow(entry);
     updateSummary();
-    try {
-      const staged = await postJson(stageEndpoint, {
-        filename: entry.file.name,
-        mime_type: entry.file.type,
-        size: entry.file.size
-      });
-      entry.progress = 10;
-      entry.message = ui.shopify;
-      updateRow(entry);
-      updateSummary();
-      await sendToShopify(staged.target, entry);
-      entry.progress = 85;
-      entry.message = ui.registering;
-      updateRow(entry);
-      updateSummary();
-      const completed = await postJson(completeEndpoint, {
-        upload_token: staged.upload_token
-      });
-      entry.state = "success";
-      entry.progress = 100;
-      entry.message = `${ui.done} (${completed.file_status || "PROCESSING"})`;
-    } catch (error) {
-      entry.state = "failed";
-      entry.progress = 100;
-      entry.message = error.message || ui.network;
+  }
+
+  // Switching to another app freezes this page (iPhone especially) and breaks any
+  // upload in flight. Nothing new starts while the page is hidden or offline, and a
+  // failure caused by that does not count as an attempt: it simply runs again when
+  // the page is back.
+  let hiddenCount = 0;
+  document.addEventListener("visibilitychange", async () => {
+    if (document.hidden) hiddenCount++;
+    notifyChanged();
+    // The screen lock is released whenever the page is hidden; take it again on return.
+    if (!document.hidden && running && navigator.wakeLock && (!wakeLock || wakeLock.released)) {
+      try { wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {}
     }
-    updateRow(entry);
-    updateSummary();
+  });
+  window.addEventListener("pageshow", notifyChanged);
+  window.addEventListener("online", notifyChanged);
+  window.addEventListener("offline", () => { hiddenCount++; notifyChanged(); });
+  const pageUsable = () => !document.hidden && navigator.onLine !== false;
+
+  async function whenUsable(entry) {
+    while (!pageUsable()) {
+      if (entry) show(entry, entry.progress, document.hidden ? ui.background : ui.offline);
+      await Promise.race([changed(), sleep(3000)]);
+    }
+  }
+
+  // step(tries): tries = how many times this step already ran (0 = first time).
+  async function withRetries(entry, step) {
+    let lastError;
+    let counted = 0;
+    for (let tries = 0; counted < ATTEMPTS; tries++) {
+      await whenUsable(entry);
+      const before = hiddenCount;
+      try { return await step(tries); } catch (error) { lastError = error; }
+      if (hiddenCount !== before || !pageUsable()) continue;   // interrupted, not a real failure
+      counted++;
+      if (counted < ATTEMPTS) {
+        show(entry, entry.progress, `${ui.retrying} (${counted + 1}/${ATTEMPTS})… ${lastError?.message || ""}`);
+        await sleep(BACKOFF_MS[counted] || 6000);
+      }
+    }
+    throw lastError || new Error(ui.network);
+  }
+
+  // Stage + send the bytes to Shopify storage. Returns the signed token for fileCreate.
+  async function transfer(entry) {
+    show(entry, 2, ui.requesting);
+    const staged = await postJson(stageEndpoint, {
+      filename: entry.file.name,
+      mime_type: entry.file.type,
+      size: entry.file.size
+    });
+    show(entry, 10, ui.shopify);
+    await sendToShopify(staged.target, entry);
+    show(entry, 80, ui.queued);
+    return {token: staged.upload_token, at: Date.now()};
+  }
+
+  // fileCreate: the moment that fixes the image's place in Shopify.
+  // retry = this token was sent before; the server then checks whether Shopify already
+  // created the file (answer lost on the way back) instead of creating a duplicate.
+  async function register(entry, token, retry) {
+    show(entry, 85, ui.registering);
+    // wait:false — the file's place is fixed once it exists; processing is checked at the end.
+    const completed = await postJson(completeEndpoint, {upload_token: token, retry: !!retry, wait: false});
+    entry.state = "success";
+    entry.fileId = completed.shopify_file_id || null;
+    entry.fileStatus = completed.file_status || "PROCESSING";
+    show(entry, 100, `${ui.done} (${entry.fileStatus})`);
+  }
+
+  const pausedBox = document.getElementById("upload-paused");
+  function askWhatToDo(entry, error) {
+    document.getElementById("paused-title").textContent = ui.pausedTitle;
+    document.getElementById("paused-text").textContent = `${entry.file.name} ${ui.pausedText} ${error?.message || ui.network}`;
+    document.getElementById("paused-hint").textContent = ui.pausedHint;
+    const retry = document.getElementById("paused-retry");
+    const skip = document.getElementById("paused-skip");
+    retry.textContent = ui.retryNow;
+    skip.textContent = ui.skip;
+    pausedBox.hidden = false;
+    pausedBox.scrollIntoView({block: "nearest", behavior: "smooth"});
+    return new Promise(resolve => {
+      const done = choice => { pausedBox.hidden = true; retry.onclick = skip.onclick = null; resolve(choice); };
+      retry.onclick = () => done("retry");
+      skip.onclick = () => done("skip");
+    });
+  }
+
+  // One batched check after the whole run (instead of waiting after every image).
+  async function confirmProcessing(queue) {
+    const settled = status => status === "READY" || status === "FAILED";
+    for (let round = 0; round < 10; round++) {
+      const open = queue.filter(entry => entry.state === "success" && entry.fileId && !settled(entry.fileStatus));
+      if (!open.length) return;
+      summary.textContent = `${summary.textContent.split(" · ").slice(0, 3).join(" · ")} · ${ui.checking}`;
+      await whenUsable(null);
+      if (round) await sleep(3000);
+      let statuses = {};
+      try { statuses = (await postJson(statusEndpoint, {ids: open.map(entry => entry.fileId)})).statuses || {}; }
+      catch (_) { continue; }
+      for (const entry of open) {
+        const status = statuses[entry.fileId];
+        if (!status) continue;
+        entry.fileStatus = status;
+        if (status === "FAILED") {
+          entry.state = "failed";
+          show(entry, 100, ui.processFailed);
+        } else {
+          show(entry, 100, `${ui.done} (${status})`);
+        }
+      }
+    }
   }
 
   async function runQueue() {
@@ -286,14 +411,65 @@
     try {
       if (navigator.wakeLock) wakeLock = await navigator.wakeLock.request("screen");
     } catch (_) {}
-    let next = 0;
-    async function worker() {
-      while (next < queue.length) {
-        const entry = queue[next++];
-        await uploadOne(entry);
+
+    queue.forEach(entry => { entry.transfer = null; });
+    let nextTransfer = 0;     // next image whose bytes may be sent
+    let finished = 0;         // images already created in Shopify (or skipped), in order
+
+    async function transferWorker() {
+      while (nextTransfer < queue.length) {
+        if (!pageUsable()) { await whenUsable(null); continue; }
+        if (nextTransfer - finished >= LOOKAHEAD) { await changed(); continue; }
+        const entry = queue[nextTransfer++];
+        entry.state = "uploading";
+        entry.transfer = withRetries(entry, () => transfer(entry))
+          .then(result => ({ok: true, ...result}), error => ({ok: false, error}));
+        notifyChanged();
+        await entry.transfer;
       }
     }
-    await Promise.all(Array.from({length: Math.min(3, queue.length)}, worker));
+
+    async function registerInOrder() {
+      for (const entry of queue) {
+        while (!entry.transfer) await changed();
+        const sent = await entry.transfer;
+        // upload = the staged copy this image will be created from (null: stage again)
+        let upload = sent.ok ? {token: sent.token, at: sent.at, sent: false} : null;
+        while (entry.state !== "success") {
+          try {
+            await withRetries(entry, async () => {
+              if (!upload || Date.now() - upload.at > TOKEN_MAX_MS) upload = {...(await transfer(entry)), sent: false};
+              const current = upload;
+              const retry = current.sent;
+              current.sent = true;
+              try {
+                await register(entry, current.token, retry);
+              } catch (error) {
+                // No answer (network / gateway): Shopify may have created it, so resend the
+                // same upload marked as a retry. A clear refusal: start from a fresh upload.
+                if (!(error instanceof TypeError || error.ambiguous)) upload = null;
+                throw error;
+              }
+            });
+          } catch (error) {
+            const choice = await askWhatToDo(entry, error);
+            if (choice === "skip") {
+              entry.state = "failed";
+              show(entry, 100, `${ui.skipped} (${error?.message || ui.network})`);
+              break;
+            }
+          }
+        }
+        finished++;
+        notifyChanged();
+      }
+    }
+
+    await Promise.all([
+      registerInOrder(),
+      ...Array.from({length: Math.min(PARALLEL_TRANSFERS, queue.length)}, transferWorker)
+    ]);
+    await confirmProcessing(queue);
     running = false;
     if (wakeLock) { try { await wakeLock.release(); } catch (_) {} wakeLock = null; }
     updateSummary();

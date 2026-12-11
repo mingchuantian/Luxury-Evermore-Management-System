@@ -4,7 +4,8 @@ import os
 import re
 import threading
 import time
-from typing import Any, Dict
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Optional
 
 from .shopify_maintenance import shopify_gql
 
@@ -64,6 +65,31 @@ query ShopifyFileStatus($id: ID!) {
   }
 }
 """
+
+
+RECENT_FILES_QUERY = """
+query RecentShopifyFiles($query: String!) {
+  files(first: 10, query: $query, sortKey: CREATED_AT, reverse: true) {
+    nodes {
+      id
+      createdAt
+      fileStatus
+      ... on MediaImage { image { url } }
+    }
+  }
+}
+"""
+
+
+FILES_STATUS_QUERY = """
+query ShopifyFilesStatus($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on MediaImage { id fileStatus }
+  }
+}
+"""
+
+STATUS_BATCH = 100
 
 
 class ShopifyFileUploadError(RuntimeError):
@@ -207,10 +233,46 @@ def create_staged_image_upload(
     return {"metadata": metadata, "target": target}
 
 
+def _name_prefix(filename: str) -> str:
+    """Searchable start of a file name. Shopify adds a suffix (photo_ab12cd34.png)
+    and turns spaces and other characters into underscores."""
+    stem = os.path.splitext(filename)[0]
+    match = re.match(r"[A-Za-z0-9_-]+", stem)
+    return match.group(0) if match else ""
+
+
+def find_recent_file(filename: str, since: datetime) -> Optional[Dict[str, Any]]:
+    """A Content file with this name created after ``since``, if Shopify already has one.
+
+    Used only when the browser retries the same upload: the first fileCreate may have
+    succeeded even though its answer never reached the phone (app switched, network
+    dropped). Returning that file avoids a duplicate.
+    """
+    prefix = _name_prefix(filename)
+    if len(prefix) < 3:
+        return None
+    since_text = (since - timedelta(seconds=5)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    data = shopify_gql(RECENT_FILES_QUERY, {"query": f"filename:{prefix}* created_at:>='{since_text}'"})
+    expected = re.sub(r"[^a-z0-9]+", "_", os.path.splitext(filename)[0].lower()).strip("_")
+    for node in ((data.get("files") or {}).get("nodes") or []):
+        url = ((node.get("image") or {}).get("url") or "")
+        name = os.path.basename(url.split("?", 1)[0]).lower()
+        if not url or re.sub(r"[^a-z0-9]+", "_", name).startswith(expected):
+            return node
+    return None
+
+
 def create_shopify_content_file(
-    resource_url: str, metadata: Dict[str, Any]
+    resource_url: str, metadata: Dict[str, Any], retry_since: Optional[datetime] = None,
+    wait: bool = True,
 ) -> Dict[str, Any]:
-    """Register a browser-uploaded staged image in Content > Files."""
+    """Register a browser-uploaded staged image in Content > Files.
+
+    ``retry_since``: the browser is retrying this same upload (token issued then);
+    if Shopify already created the file, return it instead of creating another.
+    ``wait=False``: return as soon as the file exists (its place in the list is fixed
+    at that moment); the browser checks processing later with ``file_statuses``.
+    """
     if not resource_url:
         raise ValueError("Missing Shopify staged resource URL.")
     metadata = validate_image_metadata(
@@ -218,13 +280,39 @@ def create_shopify_content_file(
         metadata.get("mime_type"),
         metadata.get("size"),
     )
+    if retry_since is not None:
+        try:
+            existing = find_recent_file(metadata["filename"], retry_since)
+        except Exception:  # noqa: BLE001 – the lookup only prevents duplicates
+            existing = None
+        if existing:
+            return {
+                "filename": metadata["filename"],
+                "size": metadata["size"],
+                "shopify_file_id": existing.get("id"),
+                "file_status": existing.get("fileStatus") or "PROCESSING",
+                "already_created": True,
+            }
     with SHOPIFY_FILE_UPLOAD_SLOTS:
         target = {"resourceUrl": resource_url}
         created = _create_shopify_file(target, metadata)
-        created = _wait_for_file_status(created)
+        if wait:
+            created = _wait_for_file_status(created)
     return {
         "filename": metadata["filename"],
         "size": metadata["size"],
         "shopify_file_id": created.get("id"),
         "file_status": created.get("fileStatus") or "PROCESSING",
     }
+
+
+def file_statuses(file_ids) -> Dict[str, str]:
+    """Processing status of Content files, by id (READY / PROCESSING / UPLOADED / FAILED)."""
+    ids = [str(i) for i in (file_ids or []) if isinstance(i, str) and i.startswith("gid://shopify/")]
+    found: Dict[str, str] = {}
+    for start in range(0, len(ids), STATUS_BATCH):
+        data = shopify_gql(FILES_STATUS_QUERY, {"ids": ids[start:start + STATUS_BATCH]})
+        for node in data.get("nodes") or []:
+            if isinstance(node, dict) and node.get("id"):
+                found[node["id"]] = node.get("fileStatus") or "PROCESSING"
+    return found

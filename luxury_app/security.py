@@ -2,6 +2,9 @@ import secrets
 
 from flask import abort, request, session
 
+# Meta webhook: no browser session, every request is verified with the app secret signature.
+CSRF_EXEMPT_PATHS = frozenset({"/meta/webhook"})
+
 
 def init_csrf(app):
     """轻量 CSRF：session token + (header or form field)."""
@@ -19,6 +22,9 @@ def init_csrf(app):
 
     @app.before_request
     def csrf_protect():
+        # Server-to-server endpoints that authenticate themselves (signed by the sender).
+        if request.path in CSRF_EXEMPT_PATHS:
+            return None
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
             token = request.headers.get("X-CSRF-Token") or request.form.get("_csrf")
             if not token or token != session.get("_csrf_token"):

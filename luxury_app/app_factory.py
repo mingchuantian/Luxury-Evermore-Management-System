@@ -17,6 +17,8 @@ from .shopify_stock_check import start_scheduler as start_shopify_stock_check_sc
 from .url_redirects import start_scheduler as start_url_redirect_scheduler
 from .appointments import start_scheduler as start_appointment_scheduler
 from .routes.appointments import register as register_appointments
+from .routes.inbox import register as register_inbox
+from . import inbox as inbox_store
 
 
 def create_app():
@@ -109,6 +111,11 @@ def create_app():
     )
 
     register_appointments(app, appointments)
+
+    # Customer messages (Instagram now, WhatsApp later): raw events + parsed messages.
+    inbox_colls = inbox_store.Collections.from_db(db)
+    inbox_store.ensure_indexes(inbox_colls)
+    register_inbox(app, inbox_colls)
 
     # Must login to browse & operate
     require_login(app, users, idle_minutes=20)
