@@ -206,6 +206,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         if (chrome.runtime.lastError) reply({ ok: false, message: "WhatsApp 网页需要刷新一下" });
         else reply(r || { ok: false });
       });
+    } else if (message.type === "sweep") {
+      const tabs = await waTabs();
+      if (!tabs.length) return reply({ ok: false, message: "没找到 WhatsApp 网页标签页" });
+      chrome.tabs.sendMessage(tabs[0].id, { type: "sweep" }, (r) => {
+        if (chrome.runtime.lastError) reply({ ok: false, message: "WhatsApp 网页需要刷新一下" });
+        else reply(r || { ok: false });
+      });
     } else if (message.type === "open-now") {
       const tabs = await waTabs();
       if (!tabs.length) return reply({ ok: false, message: "没找到 WhatsApp 网页标签页" });

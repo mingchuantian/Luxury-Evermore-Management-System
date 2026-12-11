@@ -48,6 +48,12 @@ MAX_TEXT = 20000
 _DATA_ID = re.compile(r"^(true|false)_([^_]+@[a-z.]+)_([A-Za-z0-9]+)(?:_(.+))?$")
 _BARE_ID = re.compile(r"^[A-Za-z0-9]{8,64}$")          # WhatsApp Web since Dec 2026: message id only
 _PHONE = re.compile(r"^\+?[\d\s\-()]{7,}$")
+# Lines WhatsApp Web shows UNDER a chat's name (extension 0.2–0.5 sometimes took them for the name).
+_NOT_A_NAME = re.compile(
+    r"^(click here for (contact|group) info|tap here for (contact|group) info|business account|message yourself|"
+    r"online|typing…?|typing\.\.\.|recording audio…?|last seen.*|"
+    r"点击.*(联系人|群组|群組).*信息|商业账号|商家帐号|商业帐户|给自己发消息|在线|正在输入.*|正在录音.*|最后上线.*)$|.*,\s*(you|你)$",
+    re.IGNORECASE)
 _PRE = re.compile(
     r"^\s*\[\s*(\d{1,2})[:.](\d{2})(?:[:.]\d{2})?\s*([ap]\.?\s?m\.?)?\s*,\s*"
     r"(\d{1,4})[/.\-](\d{1,2})[/.\-](\d{1,4})\s*\]\s*(.*?)\s*:?\s*$",
@@ -260,7 +266,69 @@ def dated_clock(day_label: str, time_label: str, seen_at: datetime, tz_offset_mi
 
 
 # How sure we are of a message's time, worst to best (a better one replaces a worse one).
-TIME_QUALITY = {"seen": 0, "clock_guess": 1, "day_label": 2, "text": 3}
+TIME_QUALITY = {"seen": 0, "clock_guess": 1, "day_label": 2, "neighbor": 3, "text": 4}
+
+
+def _squash(text: Optional[str]) -> str:
+    return re.sub(r"[\u200e\u200f\u202a-\u202e\s]", "", text or "").lower()
+
+
+def neighbour_time(clock, before: Optional[datetime], after: Optional[datetime],
+                   tz_offset_min: int) -> Optional[datetime]:
+    """A bubble with only a clock (file, photo, voice note), dated from the messages drawn just
+    above / below it in the same look at the chat (times are UTC; the clock is local)."""
+    if not clock:
+        return None
+    offset = timedelta(minutes=int(tz_offset_min or 0))
+
+    def on_day_of(anchor: datetime) -> datetime:
+        local = anchor - offset
+        return local.replace(hour=clock[0], minute=clock[1], second=0, microsecond=0) + offset
+
+    if before is not None:
+        guess = on_day_of(before)
+        if guess < before - timedelta(minutes=1):
+            guess += timedelta(days=1)            # past midnight since the message above
+        if after is None or guess <= after + timedelta(minutes=1):
+            return guess
+    if after is not None:
+        guess = on_day_of(after)
+        if guess > after + timedelta(minutes=1):
+            guess -= timedelta(days=1)            # the day before the message below
+        return guess
+    return None
+
+
+def _scan_notes(items: List[Any], received: datetime, tz_offset: int) -> Tuple[set, Dict[int, datetime]]:
+    """Per look at a chat (same chat name + same seen_at): is it a half-drawn chat switch (the
+    header already names the new chat, the bubbles are still the old chat's), and the dates of
+    clock-only bubbles taken from their dated neighbours."""
+    scans: Dict[Tuple[str, str], List[int]] = {}
+    for pos, item in enumerate(items):
+        if isinstance(item, dict) and item.get("kind") == "message":
+            scans.setdefault((_clean_text(item.get("chat_title")) or "", str(item.get("seen_at") or "")), []).append(pos)
+    stale: set = set()
+    dated: Dict[int, datetime] = {}
+    for (title, _), positions in scans.items():
+        group = any(items[p].get("is_group") is True for p in positions)
+        parsed = {}
+        for p in positions:
+            seen_at = inbox._from_iso(items[p].get("seen_at")) or received
+            parsed[p] = parse_pre(items[p].get("pre") or "", seen_at, tz_offset)
+        if title and not group and any(
+                items[p].get("from_me") is False and parsed[p][1] and _squash(parsed[p][1]) != _squash(title)
+                for p in positions):
+            stale.update(positions)
+            continue
+        for i, p in enumerate(positions):
+            if parsed[p][0] is not None:
+                continue
+            before = next((parsed[q][0] for q in reversed(positions[:i]) if parsed[q][0] is not None), None)
+            after = next((parsed[q][0] for q in positions[i + 1:] if parsed[q][0] is not None), None)
+            guess = neighbour_time(parse_clock(items[p].get("time_label") or ""), before, after, tz_offset)
+            if guess is not None:
+                dated[p] = guess
+    return stale, dated
 
 
 def _clean_text(value: Any) -> Optional[str]:
@@ -284,7 +352,9 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
     touched = set()
     received = event.get("received_at") or now
     base_seq = int((received - datetime(1970, 1, 1)).total_seconds() * 1000) * 1000
-    for position, item in enumerate((body.get("items") or [])[:MAX_ITEMS]):
+    items = list((body.get("items") or [])[:MAX_ITEMS])
+    stale, dated = _scan_notes(items, received, tz_offset)
+    for position, item in enumerate(items):
         if not isinstance(item, dict):
             continue
         if item.get("kind") != "message":
@@ -293,6 +363,17 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
         data_id = str(item.get("data_id") or "").strip()
         ids = parse_data_id(data_id)
         title = _clean_text(item.get("chat_title"))
+        group = item.get("is_group") is True
+        if position in stale:
+            result["unhandled"].append("stale_chat")     # caught mid chat-switch: the next look records it
+            continue
+        if (item.get("type") in (None, "other") and not _clean_text(item.get("text")) and not item.get("pre")
+                and not item.get("time_label")):
+            result["unhandled"].append("no_content")     # WhatsApp's own cards ("Not a contact"…), no clock
+            continue
+        if not title or _NOT_A_NAME.match(title):
+            result["unhandled"].append("bad_title")      # can't tell whose chat this was: keep it raw only
+            continue
         if not ids and _BARE_ID.match(data_id):
             ids = {"from_me": None, "chat_jid": None, "msg_id": data_id, "participant": None}
         if not ids:
@@ -304,7 +385,7 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
         from_me = ids["from_me"]
         if from_me is None:
             from_me = item.get("from_me") if isinstance(item.get("from_me"), bool) else None
-        if from_me is None and author and title:
+        if from_me is None and author and title and not group:
             from_me = author.strip() != title.strip()    # in a 1:1 chat the customer's lines carry the chat's name
         if from_me is None:
             from_me = False
@@ -313,8 +394,10 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
         if sent_at is None:
             # Photos / voice notes without a caption: the chat's date divider + the bubble's clock;
             # otherwise keep what an earlier sighting knew (a reload must not move an old photo to "now").
-            sent_at = dated_clock(item.get("day_label") or "", item.get("time_label") or "", seen_at, tz_offset)
-            time_source = "day_label" if sent_at else None
+            sent_at, time_source = dated.get(position), "neighbor"
+            if sent_at is None:
+                sent_at = dated_clock(item.get("day_label") or "", item.get("time_label") or "", seen_at, tz_offset)
+                time_source = "day_label" if sent_at else None
             known = colls.messages.find_one(
                 {"_id": inbox.message_key(inbox.CHANNEL_WHATSAPP, account_id, data_id)},
                 {"sent_at": 1, "wa_web": 1})
@@ -334,11 +417,19 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
         text = _clean_text(item.get("text"))
         fields: Dict[str, Any] = {"type": msg_type, "wa_web": {
             "chat_jid": ids["chat_jid"], "participant": ids["participant"], "author": author,
-            "date_from_text": exact, "time_source": time_source, "device": device}}
+            "date_from_text": exact, "time_source": time_source, "device": device, "is_group": group}}
         if text is not None:
             fields["text"] = text
         if msg_type not in ("text", "system", "other", "deleted"):
-            fields["attachments"] = [{"type": msg_type}]
+            attachment = {"type": msg_type}
+            if _clean_text(item.get("file_name")):
+                attachment["title"] = _clean_text(item.get("file_name"))[:300]
+            fields["attachments"] = [attachment]
+        quote = item.get("quote") if isinstance(item.get("quote"), dict) else None
+        if quote and _clean_text(quote.get("text")):
+            fields["reply_to"] = {"message_id": None, "story": None,
+                                  "author": (_clean_text(quote.get("author")) or "")[:120] or None,
+                                  "text": _clean_text(quote.get("text"))[:500]}
         if msg_type == "deleted":
             fields["deleted"] = True
         sender, recipient = (account_id, customer_id) if from_me else (
@@ -350,9 +441,8 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
             source=SOURCE_WEB_CAPTURE, sender_id=sender, recipient_id=recipient,
             sent_at=sent_at, fields=fields, raw=item, event_id=event["_id"], now=now,
             result=result, replace_content=True)
-        if is_new:
-            # WhatsApp only gives minutes: the order we first saw messages in breaks ties within a minute.
-            colls.messages.update_one({"_id": key}, {"$set": {"capture_seq": base_seq + position}})
+        # WhatsApp only gives minutes: the order on the page (latest look) breaks ties within a minute.
+        colls.messages.update_one({"_id": key}, {"$set": {"capture_seq": base_seq + position}})
         conv = inbox.conversation_key(inbox.CHANNEL_WHATSAPP, account_id, customer_id)
         update: Dict[str, Any] = {}
         if ids["chat_jid"]:
@@ -360,6 +450,8 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
             update["customer.is_group"] = ids["chat_jid"].endswith("@g.us")
         if title:
             update["customer.name"] = title[:200]
+        if not ids["chat_jid"]:
+            update["customer.is_group"] = group
         if customer_id.isdigit():
             update["customer.phone"] = "+" + customer_id
         if update:
@@ -367,6 +459,25 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
         touched.add(conv)
     for conv in touched:
         recompute_conversation(colls, conv)
+
+
+def rebuild(colls: "inbox.Collections") -> Dict[str, int]:
+    """Throw away everything parsed from WhatsApp Web captures and parse the raw batches again
+    with the current parser. Raw batches (inbox_events) are never touched."""
+    removed = colls.messages.delete_many({"source": SOURCE_WEB_CAPTURE}).deleted_count
+    convs = 0
+    for conv in colls.conversations.find({"channel": inbox.CHANNEL_WHATSAPP}, {"_id": 1}):
+        if not colls.messages.count_documents({"conversation_id": conv["_id"]}, limit=1):
+            colls.conversations.delete_one({"_id": conv["_id"]})
+            convs += 1
+    counts = {"messages_removed": removed, "conversations_removed": convs, "batches": 0, "messages": 0}
+    for event in colls.events.find({"provider": PROVIDER, "kind": KIND_CAPTURE}).sort("received_at", 1):
+        outcome = inbox.process_event(colls, event)
+        counts["batches"] += 1
+        counts["messages"] += len(set(outcome.get("messages") or []))
+    counts["messages_now"] = colls.messages.count_documents({"source": SOURCE_WEB_CAPTURE})
+    counts["conversations_now"] = colls.conversations.count_documents({"channel": inbox.CHANNEL_WHATSAPP})
+    return counts
 
 
 def recompute_conversation(colls: "inbox.Collections", conv: str) -> None:
@@ -403,10 +514,10 @@ def recompute_conversation(colls: "inbox.Collections", conv: str) -> None:
 #    alert: {key, since, sent_at} | null, updated_at}
 
 STATE_LABELS = {
-    "ok": "正常", "qr": "需要扫码登录", "other_window": "WhatsApp 在其他窗口打开了", "phone_offline": "手机没联网",
+    "ok": "正常", "layout": "WhatsApp 网页改版了，插件读不懂", "qr": "需要扫码登录", "other_window": "WhatsApp 在其他窗口打开了", "phone_offline": "手机没联网",
     "loading": "一直在加载", "no_tab": "WhatsApp 网页没开", "unknown": "状态不明", "offline": "电脑没有联络",
 }
-BAD_STATES = {"qr", "other_window", "phone_offline", "loading", "no_tab"}
+BAD_STATES = {"qr", "other_window", "phone_offline", "loading", "no_tab", "layout"}
 OFFLINE_AFTER = timedelta(minutes=15)
 BAD_STATE_GRACE = timedelta(minutes=3)       # short blips (a reload, a phone reconnecting) are not alarms
 REMIND_EVERY = timedelta(hours=2)

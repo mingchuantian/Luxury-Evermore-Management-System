@@ -176,3 +176,8 @@ def register(app, colls: "inbox.Collections", config_factory=inbox.Config):
     @require_roles(ROLE_ADMIN)
     def inbox_setup_reprocess():
         return jsonify({"ok": True, "result": inbox.reprocess_events(colls)})
+
+    @app.post("/inbox/setup/rebuild-wa-web")
+    @require_roles(ROLE_ADMIN)
+    def inbox_setup_rebuild_wa_web():
+        return jsonify({"ok": True, "result": inbox_wa_web.rebuild(colls)})

@@ -27,7 +27,7 @@ import requests
 
 from . import inbox
 
-PROMPT_VERSION = "reply-2026-12-12"
+PROMPT_VERSION = "reply-2026-12-12b"
 DEFAULT_MODEL = "gpt-5.4-mini"
 DEFAULT_TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe"
 CONTEXT_MESSAGES = 30
@@ -51,7 +51,7 @@ SYSTEM_PROMPT = """你在帮 Luxury Evermore 的店员起草一条要发给客�
 - 跟客人站在同一边：像一个懂行、靠谱、替客人着想的朋友。帮客人判断、替客人争取、把下一步说清楚。不卑不亢，不推销，不讨好。
 - 专业：涉及款式、尺寸、皮质、五金、刻印、成色、全套配件时用准确说法（如 Kelly 25 Togo 金扣、B 刻、全套）。
 - 干练：通常一到三句话，像在手机上回消息。能一句说清就一句。需要分开说的，可以写成两段短消息，中间空一行。
-- 用客人的语言和语气：客人用中文就用中文（跟随简体或繁体），用英文就用英文，夹杂就自然夹杂。称呼跟随对话里已有的叫法。
+- 回复一律用英文（English only），不管客人用什么语言、也不管员工的口述指示是中文还是英文。语气跟随客人，称呼跟随对话里已有的叫法（如 dear）。
 
 不要这样写（这些一看就是 AI）
 - 不用“当然！”“好的呢～”“亲”“非常感谢您的耐心”“希望对您有帮助”“如有任何问题请随时联系”“Certainly”“Absolutely”“Great question”“I'd be happy to”“Hope this helps”“Feel free to reach out”这类套话。
@@ -60,9 +60,9 @@ SYSTEM_PROMPT = """你在帮 Luxury Evermore 的店员起草一条要发给客�
 - 不署名，不说自己是 AI，不提“根据对话记录”。
 
 事实
-- 价格、库存、成色、到货时间、真伪、保修、地址和营业安排，只能用对话里或店员指示里明确给出的信息。缺了又必须提到的，用方括号留空，例如 [价格]、[时间]，让店员自己填。不要编造。
+- 价格、库存、成色、到货时间、真伪、保修、地址和营业安排，只能用对话里或店员指示里明确给出的信息。缺了又必须提到的，用方括号留空，例如 [price]、[time]，让店员自己填。不要编造。
 
-只输出消息正文，不要任何解释。"""
+只输出消息正文（英文），不要任何解释。"""
 
 
 class AIError(Exception):

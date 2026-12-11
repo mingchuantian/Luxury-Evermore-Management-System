@@ -106,7 +106,7 @@ class DeskTests(DeskBase):
         data = self.client.get("/inbox/w/api/conversations/wa%3A1%3Aname%3AAlice/messages").get_json()
         self.assertEqual([m["id"] for m in data["messages"]], ["m0", "m1", "m2"])
         self.assertEqual([m["estimated"] for m in data["messages"]], [True, False, False])
-        self.assertEqual(data["messages"][0]["attachments"], [{"type": "image"}])
+        self.assertEqual(data["messages"][0]["attachments"], [{"type": "image", "title": None}])
         self.assertTrue(data["messages"][1]["sent_at"].endswith("Z"))
         older = self.client.get("/inbox/w/api/conversations/wa%3A1%3Aname%3AAlice/messages?before="
                                 + data["messages"][1]["sent_at"]).get_json()

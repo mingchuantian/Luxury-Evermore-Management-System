@@ -42,7 +42,7 @@ from pymongo import ASCENDING, DESCENDING
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-PARSER_VERSION = 5          # 2: also reads "standby" deliveries; 3: WhatsApp Web capture; 4: bare WhatsApp Web ids; 5: WA dates from dividers + rebuilt conversation times
+PARSER_VERSION = 6          # 2: also reads "standby" deliveries; 3: WhatsApp Web capture; 4: bare WhatsApp Web ids; 5: WA dates from dividers + rebuilt conversation times; 6: WA name from the header (never its subtitle), quotes, file names, neighbour dates, mid-switch reads dropped
 
 CHANNEL_INSTAGRAM = "instagram"
 CHANNEL_WHATSAPP = "whatsapp"

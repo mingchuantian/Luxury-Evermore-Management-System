@@ -1,7 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const PAGE_LABELS = {
-  ok: ["正常", "ok"], qr: ["需要扫码登录", "bad"], other_window: ["WhatsApp 在其他窗口打开了", "bad"],
+  ok: ["正常", "ok"], layout: ["WhatsApp 网页改版了，插件读不懂（请联系开发者）", "bad"], qr: ["需要扫码登录", "bad"], other_window: ["WhatsApp 在其他窗口打开了", "bad"],
   phone_offline: ["手机没联网", "bad"], loading: ["加载中 / 没有回应", "bad"], no_tab: ["WhatsApp 网页没开", "bad"],
 };
 
@@ -36,10 +36,10 @@ function render() {
       html += line("累计记录消息", String(status.total_messages || 0));
       html += line("24 小时内自动打开", `${opened.filter((t) => t > dayAgo).length} 次`);
       if (page.waiting) html += line("等着打开的对话", String(page.waiting));
-      const REASONS = { read: "手机上看过了", activity: "有新消息", manual: "手动检查", guard: "保护" };
+      const REASONS = { read: "手机上看过了", activity: "有新消息", manual: "手动检查", guard: "保护", sync: "补录" };
       if ((status.open_log || []).length) {
         html += `<div class="kv"><span>最近自动打开</span><b></b></div><ul class="log">` + status.open_log.map((o) =>
-          `<li>${o.ok ? "✓" : "<span class='bad'>✗</span>"} ${esc(o.title)} <span class="muted">· ${REASONS[o.reason] || ""} · ${ago(o.at)}</span>` +
+          `<li>${o.ok ? "✓" : "<span class='bad'>✗</span>"} ${esc(o.title)} <span class="muted">· ${REASONS[o.reason] || ""}${o.note ? " · " + esc(o.note) : ""} · ${ago(o.at)}</span>` +
           (o.ok ? "" : `<br><span class="bad small">${esc(o.error || "失败")}</span>`) + "</li>").join("") + "</ul>";
       }
       if (status.last_reload_at) html += line("最近自动刷新", `${ago(status.last_reload_at)}`);
@@ -62,6 +62,13 @@ $("openNow").addEventListener("click", () => {
   chrome.runtime.sendMessage({ type: "open-now" }, (r) => {
     if (r && r.ok) $("out").textContent = `已打开并记录「${r.title}」`;
     else $("out").textContent = (r && (r.message || (r.title ? `「${r.title}」${r.error || "没打开"}` : r.error))) || "没成功";
+    render();
+  });
+});
+$("sweepBtn").addEventListener("click", () => {
+  $("out").textContent = "正在翻看对话列表…";
+  chrome.runtime.sendMessage({ type: "sweep" }, (r) => {
+    $("out").textContent = r && r.ok ? `列表里 ${r.seen} 个对话，${r.queued} 个排进补录（有未读的先跳过，等手机上看过再录）。会一个一个打开，期间别动这台电脑的 WhatsApp 网页。` : ((r && r.message) || "没成功");
     render();
   });
 });

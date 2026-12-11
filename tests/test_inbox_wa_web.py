@@ -25,6 +25,14 @@ def item(msg_id="3EB0AAA", from_me=False, text="hi", pre="[10:21 pm, 11/12/2026]
     return data
 
 
+def web(msg_id, from_me=None, **extra):
+    """An item as WhatsApp Web shows it today: a bare message id, the chat known only by its name."""
+    data = item(msg_id, data_id=msg_id.ljust(20, "0"), **extra)
+    if from_me is not None:
+        data["from_me"] = from_me
+    return data
+
+
 def batch(*items, wid=OWN):
     return {"v": 1, "ext_version": "0.1.0", "account": {"wid": wid}, "tz_offset_min": -480,
             "state": {"logged_in": True}, "items": list(items)}
@@ -180,6 +188,80 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(day("December 3"), date(2026, 12, 3))
         self.assertEqual(day("2026年11月30日"), date(2026, 11, 30))
         self.assertIsNone(day("Messages are end-to-end encrypted. No one outside of this chat can read them."))
+
+    def test_subtitle_names_are_not_stored_but_groups_are(self):
+        group = dict(web("3EB0G1", pre="[10:00, 11/12/2026] Angel: "), from_me=False, is_group=True, chat_title="工作群")
+        subtitle = dict(item("3EB0S1"), chat_title="click here for contact info")
+        members = dict(item("3EB0S2"), chat_title="Angel, 田, You")
+        business = dict(item("3EB0S3"), chat_title="Business Account")
+        self.send(batch(group, subtitle, members, business, item("3EB0OK")))
+        self.assertEqual(self.colls.messages.count_documents({}), 2)
+        convs = {c["_id"]: c for c in self.colls.conversations.find({})}
+        self.assertEqual(sorted(convs), ["wa:6580000000:6591234567", "wa:6580000000:name:工作群"])
+        self.assertTrue(convs["wa:6580000000:name:工作群"]["customer"]["is_group"])
+        self.assertEqual(self.colls.events.find_one({})["parse"]["unhandled"], ["bad_title"])
+
+    def test_half_drawn_chat_switch_is_dropped(self):
+        # header already says "Rob" but the bubbles are still Maryam's (one of them a file)
+        seen = "2026-12-11T14:52:00Z"
+        stale = [dict(dict(web("3AAA01", pre="[22:49, 11/12/2026] Maryam: "), from_me=False), chat_title="Rob", seen_at=seen),
+                 dict(web("3AAA02", pre="", from_me=True, type="file", time_label="22:52"), chat_title="Rob", seen_at=seen, text=None)]
+        good = [dict(dict(web("3BBB01", pre="[22:49, 11/12/2026] Rob: "), from_me=False), chat_title="Rob", seen_at="2026-12-11T14:53:00Z")]
+        self.send(batch(*stale, *good))
+        self.assertEqual([m["_id"].split(":")[-1].rstrip("0") for m in self.colls.messages.find({})], ["3BBB01"])
+        self.assertIn("stale_chat", self.colls.events.find_one({})["parse"]["unhandled"])
+
+    def test_clock_only_bubbles_take_the_neighbours_date_and_page_order(self):
+        seen = "2026-12-12T16:30:00Z"          # looked at after midnight: the clock alone would say "today"
+        rows = [dict(dict(web("2A0001", pre="[21:10, 11/12/2026] Luxury Evermore: "), from_me=True), seen_at=seen),
+                dict(web("3B0002", pre="", from_me=True, type="file", time_label="21:15"), seen_at=seen,
+                     text=None, file_name="2026-12-11_AQS9LS7.pdf"),
+                dict(dict(web("2A0003", pre="[21:16, 11/12/2026] Luxury Evermore: "), from_me=True), seen_at=seen),
+                dict(web("2A0004", pre="", from_me=True, type="image", time_label="00:05"), seen_at=seen, text=None)]
+        self.send(batch(*rows))
+        docs = {m["_id"].split(":")[-1].rstrip("0"): m for m in self.colls.messages.find({})}
+        self.assertEqual(docs["3B0002"]["sent_at"], datetime(2026, 12, 11, 13, 15))
+        self.assertEqual(docs["3B0002"]["wa_web"]["time_source"], "neighbor")
+        self.assertEqual(docs["3B0002"]["attachments"], [{"type": "file", "title": "2026-12-11_AQS9LS7.pdf"}])
+        self.assertEqual(docs["2A0004"]["sent_at"], datetime(2026, 12, 11, 16, 5))     # past midnight
+        # same minute: page order wins, even when a later look sends them in another order
+        same = [dict(dict(web("2A0101", pre="[22:43, 11/12/2026] Luxury Evermore: "), from_me=True), seen_at=seen),
+                dict(dict(web("2A0102", pre="[22:43, 11/12/2026] Luxury Evermore: "), from_me=True), seen_at=seen)]
+        self.send(batch(same[1]))
+        self.send(batch(*same))
+        ordered = [m["_id"].split(":")[-1].rstrip("0") for m in self.colls.messages.find({"_id": {"$regex": "2A010"}})
+                   .sort([("sent_at", 1), ("capture_seq", 1)])]
+        self.assertEqual(ordered, ["2A0101", "2A0102"])
+
+    def test_quoted_reply_keeps_its_own_text_and_the_quote(self):
+        row = dict(dict(web("2AC356", pre="[09:08, 11/12/2026] Luxury Evermore: "), from_me=True), text="Without box is ok",
+                   quote={"author": "Maryam Canada", "text": "Or you mean just hand them the bag without the box?"})
+        self.send(batch(row))
+        doc = self.colls.messages.find_one({})
+        self.assertEqual(doc["text"], "Without box is ok")
+        self.assertEqual(doc["reply_to"]["text"], "Or you mean just hand them the bag without the box?")
+
+    def test_whatsapp_cards_without_clock_are_skipped(self):
+        card = dict(web("3EB003"), pre="", text=None, type="other", time_label="")
+        self.send(batch(card))
+        self.assertEqual(self.colls.messages.count_documents({}), 0)
+        self.assertEqual(self.colls.events.find_one({})["parse"]["unhandled"], ["no_content"])
+
+    def test_rebuild_redoes_web_capture_from_raw_batches(self):
+        self.send(batch(item("3EB0A"), item("3EB0B", from_me=True)))
+        # data written by an older, buggy parser: wrong conversation
+        self.colls.messages.update_many({}, {"$set": {"conversation_id": "wa:6580000000:name:click here for contact info"}})
+        self.colls.conversations.insert_one({"_id": "wa:6580000000:name:click here for contact info", "channel": "whatsapp"})
+        self.colls.conversations.insert_one({"_id": "ig:1:2", "channel": "instagram"})        # untouched
+        result = inbox_wa_web.rebuild(self.colls)
+        self.assertEqual((result["messages_removed"], result["messages_now"], result["batches"]), (2, 2, 1))
+        ids = sorted(c["_id"] for c in self.colls.conversations.find({}))
+        self.assertEqual(ids, ["ig:1:2", "wa:6580000000:6591234567"])
+        self.assertEqual(self.colls.events.count_documents({}), 1)                          # raw kept
+
+    def test_layout_problem_is_an_alert_state(self):
+        self.assertIn("layout", inbox_wa_web.BAD_STATES)
+        self.assertEqual(inbox_wa_web.page_state({"state": {"page": "layout"}}), "layout")
 
     def test_previews_and_heartbeats_are_kept_raw_only(self):
         self.send(batch({"kind": "chat_preview", "chat_title": "Bob", "preview": "you there?", "seen_at": SEEN}))

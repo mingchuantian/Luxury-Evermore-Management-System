@@ -17,7 +17,7 @@
   const MAX_PREVIEW_ROWS = 40;
   const PERSON_IDLE_MS = 60 * 1000;      // auto-open waits this long after the last mouse/keyboard use
   const TOP_ROWS_WATCHED = 8;
-  const DEFAULTS = { paused: false, autoOpen: false, historyScreens: 5 };
+  const DEFAULTS = { paused: false, autoOpen: false, historyScreens: 5, includeGroups: true };
 
   const sentMessages = new Map();   // data-id -> fingerprint of what we last sent
   const rowSignature = new Map();   // chat title -> fingerprint of its row in the list (for previews)
@@ -74,7 +74,17 @@
     if (/phone (is )?not connected|computer not connected|trying to reach phone|手机未连接|电脑未连接|正在尝试连接手机/i.test(text)) {
       return "phone_offline";
     }
+    if (layoutProblem()) return "layout";
     return "ok";
+  }
+
+  // Self-check: can we still read what we need? (WhatsApp changes its page from time to time.)
+  function layoutProblem() {
+    const rows = Array.from(document.querySelectorAll("#pane-side [role='row'], #pane-side [role='listitem']"));
+    if (rows.length && !rows.some((r) => r.querySelector("span[title]"))) return "list";
+    if (document.querySelector("#main header") && !document.querySelector("#main header [data-testid='conversation-info-header-chat-title']")) return "title";
+    if (structure.checked >= 20 && structure.unknown / structure.checked > 0.3) return "types";
+    return null;
   }
 
   // Text with emoji (WhatsApp draws emoji as <img alt="😀">) and line breaks.
@@ -88,6 +98,45 @@
       else out += textOf(child);
     });
     return out;
+  }
+
+  // The message's own words: not the quoted message it replies to (that sits inside the same
+  // bubble, also as .selectable-text), and not a link/number span nested inside the text.
+  function ownText(copyable) {
+    if (!copyable) return "";
+    const nodes = Array.from(copyable.querySelectorAll(".selectable-text")).filter((n) =>
+      !n.closest("[data-testid='quoted-message']") && !(n.parentElement && n.parentElement.closest(".selectable-text")));
+    return nodes.length ? textOf(nodes[0]).trim() : "";
+  }
+
+  // The message being replied to: { author, text } ("You" = us).
+  function quoteOf(el) {
+    const q = el.querySelector("[data-testid='quoted-message']");
+    if (!q) return null;
+    const who = q.querySelector("[data-testid='author']");
+    const said = q.querySelector(".selectable-text");
+    if (said) {
+      const text = textOf(said).trim();
+      let author = who ? (who.innerText || who.textContent || "").trim() : "";
+      if (!author) {                                  // quoting ourselves: the first line just says "You"
+        const first = ((q.innerText || "").split("\n").map((t) => t.trim()).filter(Boolean)[0]) || "";
+        if (first && !text.startsWith(first)) author = first;
+      }
+      return { author: author.slice(0, 120) || null, text: text.slice(0, 500) };
+    }
+    const lines = (q.innerText || "").split("\n").map((t) => t.trim()).filter(Boolean);
+    if (!lines.length) return null;
+    return { author: lines.length > 1 ? lines[0].slice(0, 120) : null, text: lines.slice(lines.length > 1 ? 1 : 0).join("\n").slice(0, 500) };
+  }
+
+  // A document's file name (the bubble has no text of its own).
+  function fileNameOf(el) {
+    const view = el.querySelector("[title^='View \"'], [title^='查看']");
+    const m = view ? /["“](.+)["”]/.exec(view.getAttribute("title") || "") : null;
+    if (m) return m[1].slice(0, 300);
+    const det = el.querySelector("[data-testid='document-thumb-details']");
+    const span = det && Array.from(det.querySelectorAll("span")).find((n) => /\.[A-Za-z0-9]{1,6}$/.test((n.textContent || "").trim()));
+    return span ? span.textContent.trim().slice(0, 300) : "";
   }
 
   function iconsIn(el) {
@@ -117,25 +166,54 @@
     return null;
   }
 
-  function guessType(el, text, icons) {
-    const has = (re) => icons.some((name) => re.test(name));
-    if (has(/recalled/)) return "deleted";
-    if (has(/audio|ptt|voice/)) return "voice";
+  // The bubble's own markers (data-testid), e.g. "ptt_audio_body", "image-thumb", "sticker-container".
+  function marksIn(el) {
+    const names = new Set();
+    el.querySelectorAll("[data-testid]").forEach((n) => names.add(n.getAttribute("data-testid").replace(/[0-9A-F]{8,}/gi, "#")));
+    return Array.from(names).slice(0, 25);
+  }
+
+  const KNOWN_MARKS = /^(selectable-text|ptt|audio|image-thumb|video|sticker|document|location|vcard|poll|recalled|media|gif|view-once|link-preview|quoted)/i;
+
+  function guessType(el, text, icons, marks) {
+    const has = (re) => icons.some((name) => re.test(name)) || marks.some((name) => re.test(name));
+    if (has(/recalled|revoked|deleted/)) return "deleted";
+    if (has(/ptt|audio|voice/)) return "voice";
+    if (has(/sticker/)) return "sticker";
     if (has(/^doc|document|file/)) return "file";
-    if (has(/media-play|video|gif/)) return "video";
-    if (el.querySelector('img[src^="blob:"]')) return "image";
+    if (has(/video|gif|media-play/)) return "video";
+    if (has(/image-thumb/) || el.querySelector('img[src^="blob:"]')) return "image";
     if (has(/location/)) return "location";
-    if (has(/vcard|contact/)) return "contact";
+    if (has(/vcard|contact-card/)) return "contact";
     if (has(/poll/)) return "poll";
     return text ? "text" : "other";
   }
 
+  // The chat's name in the header. NOT the line under it ("click here for contact info",
+  // "Business Account", "Angel, 田, You"…), which also carries a title attribute.
+  let titleSource = "none";
   function headerTitle() {
     const header = document.querySelector("#main header");
     if (!header) return null;
-    const span = header.querySelector("span[dir='auto'][title]") || header.querySelector("span[title]") ||
+    const named = header.querySelector("[data-testid='conversation-info-header-chat-title']");
+    if (named) {
+      titleSource = "testid";
+      return (named.textContent || "").trim() || null;
+    }
+    titleSource = "fallback";
+    const span = header.querySelector("[data-testid='conversation-info-header-chat-title-name'] span") ||
       header.querySelector("span[dir='auto']");
     return span ? (span.getAttribute("title") || span.textContent || "").trim() || null : null;
+  }
+
+  // Group chats are internal (staff groups…): not recorded unless switched on in the settings.
+  function isGroupChat() {
+    const header = document.querySelector("#main header");
+    if (!header) return false;
+    const info = header.querySelector("[data-testid='conversation-info-header-button']");
+    const label = info ? (info.getAttribute("title") || info.getAttribute("aria-label") || "") : "";
+    if (/group|群组|群組/i.test(label)) return true;
+    return !!header.querySelector("[data-icon='default-group'], [data-icon='group']");
   }
 
   // The chat highlighted in the left list (aria-selected), as a second opinion.
@@ -195,39 +273,70 @@
     return m ? m[0] : "";
   }
 
+  let structure = { checked: 0, unknown: 0, title: "none" };   // for the page's self-check
+  const groupTitles = new Set();
+
   function scanMessages() {
     const main = document.querySelector("#main");
     if (!main) return;
     const title = chatTitle();
+    structure.title = titleSource;
+    if (isGroupChat()) {
+      if (title) groupTitles.add(title);
+      if (!settings.includeGroups) return;
+    }
+    const group = isGroupChat();
     const seenAt = new Date().toISOString();
     const days = dayLabels(main);
     let previous = null;
+    const found = [];
     main.querySelectorAll("[data-id]").forEach((el) => {
       const dataId = el.getAttribute("data-id") || "";
       if (!DATA_ID.test(dataId)) return;
       if (el.parentElement && el.parentElement.closest("[data-id]")) return;   // nested copy
+      if (el.querySelector("[data-testid='msg-notification-container']") && !el.querySelector("[data-testid='msg-container']")) {
+        previous = null;            // WhatsApp's own card ("Not a contact", "Safety tools", encryption note…)
+        return;
+      }
       if (!el.querySelector("[data-testid='msg-container'], [data-pre-plain-text], img, [data-icon]")) {
         previous = null;            // placeholder row (not drawn yet): the run is broken
         return;
       }
       const copyable = el.querySelector("[data-pre-plain-text]");
       const pre = copyable ? copyable.getAttribute("data-pre-plain-text") || "" : "";
-      const textNode = copyable ? copyable.querySelector(".selectable-text") : null;
-      const text = textOf(textNode).trim();
       const icons = iconsIn(el);
-      const type = guessType(el, text, icons);
+      const marks = marksIn(el);
+      let text = ownText(copyable);
+      const quote = quoteOf(el);
+      const type = guessType(el, text, icons, marks);
+      const fileName = type === "file" ? fileNameOf(el) : "";
+      structure.checked++;
+      if (type === "other") structure.unknown++;
       const fromMe = directionOf(icons, pre, title, previous);
       previous = fromMe;
       const timeLabel = clockIn(el);
       const dayLabel = days.get(el) || "";
-      const fingerprint = `${type}|${text}|${fromMe}|${dayLabel}`;
-      if (sentMessages.get(dataId) === fingerprint) return;
-      sentMessages.set(dataId, fingerprint);
-      buffer.push({
+      found.push({
         kind: "message", data_id: dataId, chat_title: title, from_me: fromMe, pre, text: text || null, type,
-        icons, time_label: timeLabel, day_label: dayLabel, seen_at: seenAt,
+        quote, file_name: fileName || null,
+        icons, marks, time_label: timeLabel, day_label: dayLabel, is_group: group, seen_at: seenAt, scan_index: found.length,
       });
     });
+    // A chat switch half-way drawn (header already says the new chat, bubbles still the old one's):
+    // in a one-to-one chat every customer line carries the chat's name. If not, skip this look.
+    if (!group && title && found.some((m) => m.from_me === false && authorOf(m.pre) && squash(authorOf(m.pre)) !== squash(title))) {
+      structure.stale = (structure.stale || 0) + 1;
+      return;
+    }
+    // Something new or changed → send the whole drawn part of the chat, in page order: the server
+    // uses the order (several messages share a minute) and the neighbours' dates (files, photos).
+    let changed = false;
+    found.forEach((m) => {
+      const fingerprint = `${m.type}|${m.text}|${m.from_me}|${m.day_label}|${m.time_label}|${m.quote ? m.quote.text : ""}`;
+      if (sentMessages.get(m.data_id) !== fingerprint) changed = true;
+      sentMessages.set(m.data_id, fingerprint);
+    });
+    if (changed) found.forEach((m) => buffer.push(m));
   }
 
   // ------------------------------------------------------------- chat list
@@ -297,6 +406,7 @@
         return;
       }
       if (info.unread > 0) return;                   // not read on the phone yet: leave it alone
+      if (groupTitles.has(info.title) && !settings.includeGroups) return;
       if (prev.unread > 0) {
         enqueue(info.title, "read");                 // the customer's messages were just read on the phone
       } else if (isClock(info.ts) && handledStamp.get(info.title) !== info.ts) {
@@ -311,6 +421,70 @@
   // ------------------------------------------------------------- auto-open
   function findRow(title) {
     return chatRows().find((row) => rowInfo(row).title === title) || null;
+  }
+
+  function listScroller() {
+    const side = document.querySelector("#pane-side");
+    let el = side && side.querySelector("[role='row'], [role='listitem']");
+    while (el && el !== document.body) {
+      const style = getComputedStyle(el);
+      if (/(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 20) return el;
+      el = el.parentElement;
+    }
+    return side;
+  }
+
+  // The chat list only draws the rows on screen: scroll it to bring a chat into view.
+  async function findRowScrolling(title) {
+    let row = findRow(title);
+    if (row) return row;
+    const box = listScroller();
+    if (!box) return null;
+    box.scrollTop = 0;
+    await sleep(400);
+    for (let i = 0; i < 40; i++) {
+      row = findRow(title);
+      if (row) return row;
+      const before = box.scrollTop;
+      box.scrollTop = before + box.clientHeight * 0.8;
+      await sleep(450);
+      if (box.scrollTop === before) break;
+    }
+    return findRow(title);
+  }
+
+  // Walk down the chat list and note each chat (title, time, unread), up to `limit` chats.
+  async function listChats(limit) {
+    const box = listScroller();
+    const found = new Map();
+    if (!box) return [];
+    box.scrollTop = 0;
+    await sleep(400);
+    for (let i = 0; i < 40 && found.size < limit; i++) {
+      chatRows().forEach((row) => { const info = rowInfo(row); if (info.title && !found.has(info.title)) found.set(info.title, info); });
+      const before = box.scrollTop;
+      box.scrollTop = before + box.clientHeight * 0.8;
+      await sleep(450);
+      if (box.scrollTop === before) break;
+    }
+    box.scrollTop = 0;
+    return Array.from(found.values()).slice(0, limit);
+  }
+
+  // Catch up: queue every chat whose latest activity we have not recorded yet (or never opened).
+  // Chats with unread messages are left for the phone (groups only if they are recorded at all).
+  const SWEEP_EVERY_MS = 6 * 3600 * 1000;
+  async function sweep(limit, all) {
+    const { deep = {} } = await chrome.storage.local.get("deep");
+    const chats = await listChats(limit);
+    let queued = 0;
+    for (const info of chats) {
+      if (info.unread > 0 || (groupTitles.has(info.title) && !settings.includeGroups)) continue;
+      if (!all && deep[info.title] && handledStamp.get(info.title) === info.ts) continue;
+      if (!queue.includes(info.title)) { queue.push(info.title); reasons.set(info.title, "sync"); queued++; }
+    }
+    await chrome.storage.local.set({ lastSweepAt: Date.now() });
+    return { queued, seen: chats.length };
   }
 
   // Ask main.js (inside the page) to press the element: press → release → click, the way that
@@ -426,11 +600,12 @@
 
   async function openNext(force = false) {
     if (busy || !queue.length) return null;
-    if (!force && (!settings.autoOpen || settings.paused || personActive() || pageState() !== "ok")) return null;
+    const catchingUp = reasons.get(queue[0]) === "sync";      // a re-sync the person asked for runs without auto-open
+    if (!force && ((!settings.autoOpen && !catchingUp) || settings.paused || personActive() || pageState() !== "ok")) return null;
     const now = Date.now();
     openTimes = openTimes.filter((t) => now - t < BURST_WINDOW_MS);
-    if (!force && now < pausedUntil) return null;
-    if (!force && openTimes.length >= BURST_MAX) {
+    if (!force && !catchingUp && now < pausedUntil) return null;
+    if (!force && !catchingUp && openTimes.length >= BURST_MAX) {
       pausedUntil = now + BURST_PAUSE_MS;
       send({ type: "open-result", result: { ok: false, title: "（全部）", reason: "guard", at: new Date().toISOString(),
         error: `10 分钟内已自动打开 ${openTimes.length} 次，太频繁，先停 15 分钟` } });
@@ -438,19 +613,25 @@
     }
     busy = true;
     const title = queue.shift();
-    const reason = force ? "manual" : (reasons.get(title) || "activity");
+    const reason = reasons.get(title) === "sync" ? "sync" : force ? "manual" : (reasons.get(title) || "activity");
     reasons.delete(title);
-    openTimes.push(now);
+    if (reason !== "sync") openTimes.push(now);       // catching up has its own pace (one chat at a time)
     lastOpenedAt.set(title, now);
     let result = { ok: false, title, reason };
     try {
-      const row = findRow(title);
+      const row = await findRowScrolling(title);
       if (!row) return (result = { ...result, error: "列表里找不到这个对话" });
       if (rowInfo(row).unread > 0 && !force) return (result = { ...result, error: "还没在手机上看过" });
       const opened = await openChat(title);
       result = { ...result, ...opened };
       if (!opened.ok) return result;
       await sleep(jitter(1200));
+      if (isGroupChat()) {                                // internal group: remember and move on
+        groupTitles.add(title);
+        const after = findRow(title);
+        if (after) handledStamp.set(title, rowInfo(after).ts);
+        if (!settings.includeGroups) return (result = { ...result, note: "群聊，跳过" });
+      }
       scan(true);
       const { deep = {} } = await chrome.storage.local.get("deep");
       const firstTime = !deep[title];
@@ -530,10 +711,13 @@
     const { opened = [] } = await chrome.storage.local.get("opened");
     const dayAgo = Date.now() - 24 * 3600 * 1000;
     const page = pageState();
+    const layout = layoutProblem();
+    if (structure.checked > 200) { structure.checked >>= 1; structure.unknown >>= 1; }
     send({
       type: "beat",
       state: {
-        page, logged_in: page === "ok" || page === "phone_offline", chat_open: !!document.querySelector("#main"),
+        page, layout, logged_in: page === "ok" || page === "phone_offline" || page === "layout",
+        chat_open: !!document.querySelector("#main"),
         auto_open: !!settings.autoOpen, waiting: queue.length, person_active: personActive(),
         opened_24h: opened.filter((t) => t > dayAgo).length, ext_version: EXT_VERSION, account: ownWid(),
       },
@@ -575,6 +759,10 @@
       openNext(true).then((r) => reply(r || { ok: false, message: "正在处理另一个对话，稍后再试" }));
       return true;
     }
+    if (message.type === "sweep") {
+      sweep(80, true).then((r) => { reply({ ok: true, ...r }); openNext(true); });
+      return true;
+    }
     if (message.type === "diagnostics") {
       reply({ ok: true, text: diagnostics() });
       return false;
@@ -590,6 +778,11 @@
   });
   setInterval(flush, FLUSH_EVERY_MS);
   setInterval(() => openNext(), 4000);
+  setInterval(async () => {
+    if (!settings.autoOpen || settings.paused || personActive() || pageState() !== "ok" || queue.length) return;
+    const { lastSweepAt = 0 } = await chrome.storage.local.get("lastSweepAt");
+    if (Date.now() - lastSweepAt > SWEEP_EVERY_MS) sweep(40, false);
+  }, 15 * 60 * 1000);
   setInterval(beat, BEAT_EVERY_MS);
   setTimeout(beat, 5000);
   scheduleScan();

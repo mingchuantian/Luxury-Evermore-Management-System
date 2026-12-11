@@ -66,7 +66,12 @@
               white-space: pre-wrap; word-wrap: break-word; overflow-wrap: anywhere; }
     .row.out .bubble { background: var(--out); border-color: #d3e6da; }
     .bubble .t { display: block; text-align: right; font-size: 11px; color: var(--faint); margin-top: 2px; }
-    .bubble .media { color: var(--muted); font-style: italic; }
+    .bubble .media { color: var(--muted); font-style: italic; word-break: break-all; }
+    .bubble .who { font-size: 12px; font-weight: 600; color: var(--accent, #2f6f5e); margin-bottom: 2px; }
+    .bubble .quote { border-left: 3px solid var(--line, #cfd6d2); background: rgba(0,0,0,.04); border-radius: 6px;
+      padding: 4px 8px; margin-bottom: 4px; font-size: 13px; color: var(--muted); display: flex; flex-direction: column;
+      max-height: 4.6em; overflow: hidden; }
+    .bubble .quote b { font-weight: 600; font-size: 12px; }
     .bubble.deleted { color: var(--faint); font-style: italic; }
     .tag { font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
     .loadolder { display: block; margin: 0 auto 10px; }
@@ -295,7 +300,14 @@
     const b = el("div", "bubble" + (m.deleted ? " deleted" : ""));
     if (m.deleted) b.append(document.createTextNode("（这条消息已被删除）"));
     else {
-      const kinds = (m.attachments || []).map((a) => TYPE_LABEL[a.type] || "附件");
+      if (m.author && m.direction !== "out") b.append(el("div", "who", m.author));
+      if (m.reply_to) {
+        const q = el("div", "quote");
+        if (m.reply_to.author) q.append(el("b", "", m.reply_to.author === "You" ? "我们" : m.reply_to.author));
+        q.append(el("span", "", m.reply_to.text));
+        b.append(q);
+      }
+      const kinds = (m.attachments || []).map((a) => (TYPE_LABEL[a.type] || "附件") + (a.title ? "：" + a.title : ""));
       if (kinds.length || (!m.text && m.type !== "text")) b.append(el("div", "media", "[" + (kinds.join("、") || TYPE_LABEL[m.type] || "消息") + "]"));
       if (m.text) b.append(document.createTextNode(m.text));
     }
@@ -380,7 +392,7 @@
   async function refreshOpen() {
     if (!state.open) return;
     const data = await api(`/inbox/w/api/conversations/${encodeURIComponent(state.open.id)}/messages`);
-    const sig = data.messages.map((m) => m.id + m.sent_at + (m.text || "")).join("|");
+    const sig = data.messages.map((m) => m.id + m.sent_at + (m.text || "") + (m.reply_to ? "q" : "")).join("|");
     if (sig === state.lastSig) return;
     state.lastSig = sig;
     setMessages(data.messages, false);

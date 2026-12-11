@@ -160,12 +160,16 @@ def message_view(doc: Dict[str, Any]) -> Dict[str, Any]:
     msg = inbox.normalize_message(doc)
     web = msg.get("wa_web") or {}
     source = web.get("time_source") or ("text" if web.get("date_from_text") else None)
-    estimated = msg.get("channel") == inbox.CHANNEL_WHATSAPP and source not in ("text", "day_label")
+    estimated = msg.get("channel") == inbox.CHANNEL_WHATSAPP and source not in ("text", "day_label", "neighbor")
     return {
         "id": msg["_id"], "direction": msg.get("direction"), "origin": msg.get("origin"), "type": msg.get("type"),
         "text": msg.get("text"), "sent_at": _iso(msg.get("sent_at")), "estimated": bool(estimated),
         "deleted": bool(msg.get("deleted")), "unsupported": bool(msg.get("unsupported")),
-        "attachments": [{"type": a.get("type")} for a in msg.get("attachments") or [] if isinstance(a, dict)],
+        "attachments": [{"type": a.get("type"), "title": a.get("title")} for a in msg.get("attachments") or []
+                        if isinstance(a, dict)],
+        "reply_to": ({"author": (msg.get("reply_to") or {}).get("author"), "text": (msg.get("reply_to") or {}).get("text")}
+                     if (msg.get("reply_to") or {}).get("text") else None),
+        "author": web.get("author") if web.get("is_group") else None,
         "reactions": len(msg.get("reactions") or []),
     }
 

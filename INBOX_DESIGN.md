@@ -117,10 +117,21 @@
   对话按对话名归档：名字本身是号码时用号码，否则 `name:<手机里保存的联系人名>`
   （改了联系人名会变成新对话；以后接官方 API 拿到号码时再合并）。
 - 时间：从 `data-pre-plain-text`（`[10:21 pm, 11/12/2026] 名字: `）解析，只到分钟，日月顺序按电脑语言自动判断。
-  没有文字的照片 / 语音用聊天里的日期分隔条（`day_label`：TODAY、Yesterday、星期一、10/12/2026…）加气泡上的时钟。
-  `wa_web.time_source` 标明可信度：`text` > `day_label` > `clock_guess`（只有时钟，按“今天或昨天”猜）> `seen`（看到它的时间）；
+  没有文字的文件 / 照片 / 语音只有气泡上的时钟：先用同一次读取里上下相邻、带日期的消息定日期（`neighbor`，跨午夜自动进位），
+  再退到聊天里的日期分隔条（`day_label`：TODAY、Yesterday、星期一、10/12/2026…）。
+  `wa_web.time_source` 标明可信度：`text` > `neighbor` > `day_label` > `clock_guess`（只有时钟，按“今天或昨天”猜）> `seen`（看到它的时间）；
   同一条消息再次记录时只会换成更可信的时间。每批之后按消息时间重新计算对话的首条 / 末条 / 最近收发时间和计数
   （`recompute_conversation`），所以先被估算、后来拿到准确时间的消息会回到正确位置。
+- “一次读取”= 同一对话名 + 同一 `seen_at` 的那些条目（插件 0.6 起每次有变化就把整段已显示的聊天按页面顺序发上来）。
+  一对一聊天里，只要有一条客人消息的署名不是这个对话名，就说明是切换对话时“标题已换、气泡还是上一个人的”半成品，
+  这次读取整段丢弃（`parse.unhandled` 记 `stale_chat`），下次读取再记。
+- 对话名取自聊天顶部的名字（`conversation-info-header-chat-title`），绝不用下面那行小字；万一是
+  “click here for contact info / Business Account / Message yourself / 某某, You”这类小字，服务器也拒收（`bad_title`）。
+- 群聊照常记录：对话 `customer.is_group = true`，消息 `wa_web.is_group`、`wa_web.author`（谁说的）。
+- 回复引用：消息正文只取自己的文字，被引用的那条存 `reply_to = {message_id: null, story: null, author, text}`（`author` 为 “You” 表示引用我们自己）。
+  文件消息的文件名存在 `attachments[0].title`。
+- WhatsApp 自己的提示卡片（“Not a contact / Safety tools”、加密提示等，没有时钟、没有正文）不算消息（`no_content`）。
+- 每条条目带 `marks`（气泡里的 `data-testid` 列表），以后识别新类型可以直接重新解析，不用重新抓。
 - 插件版本记录在每批的 `ext_version`；网页结构变了只需要升级插件和解析器，旧事件可以 `reprocess_events` 重新解析。
 - 令牌：`.env` 的 `INBOX_CAPTURE_TOKENS=电脑名:令牌,…`，每台电脑一个；接口不需要登录，但没有正确令牌一律 401。
 - 插件 0.5 起可以“自动打开有新消息的对话”：只在 ① 未读消息在手机上看过（红点消失）或 ② 那一行的时间戳换成新的钟点
@@ -149,7 +160,9 @@
 
 - 只有 Admin 能用。有自己的登录（`/inbox/w/login`），“记住这台设备 30 天”，每次使用顺延；只对 `/inbox` 有效，系统其它页面仍是 20 分钟无操作退出。
 - 每次请求都重新查 `users`：账号被删或不再是 Admin，工作台立即进不去。
-- 同一分钟的 WhatsApp 消息靠 `capture_seq`（第一次记录时的顺序号，只在新插入时写）排先后。
+- 同一分钟的 WhatsApp 消息靠 `capture_seq` 排先后：每次读取都按页面上的顺序重写（最近一次读取为准）。
+- **重建**：`客服消息接入` 页面的“重建 WhatsApp 网页记录”（`POST /inbox/setup/rebuild-wa-web`）删除所有 `source = web_capture`
+  的消息和因此变空的 WhatsApp 对话，再按时间顺序用当前解析器重新解析全部原始批次。原始事件不动；Instagram 和官方 API 的数据不动。
 
 ### `inbox_sessions` — 工作台记住的设备（一台一条）
 
