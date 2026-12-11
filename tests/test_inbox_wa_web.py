@@ -150,6 +150,25 @@ class RouteTests(unittest.TestCase):
         status = inbox_wa_web.devices_status(self.colls)
         self.assertEqual([(d["name"], d["logged_in"]) for d in status], [("shop-pc", True)])
 
+    def test_bare_ids_since_december_2026(self):
+        new_in = {"kind": "message", "data_id": "3EB0C0FFEE1234567890", "chat_title": "Alice", "from_me": False,
+                  "pre": "[22:21, 11/12/2026] Alice: ", "text": "is it still available?", "type": "text", "seen_at": SEEN}
+        new_out = dict(new_in, data_id="3EB0C0FFEE1234567891", from_me=True, pre="[22:23, 11/12/2026] LE Shop: ",
+                       text="yes")
+        guessed = dict(new_in, data_id="3EB0C0FFEE1234567892", pre="[22:24, 11/12/2026] LE Shop: ", text="price?")
+        guessed.pop("from_me")
+        phone = dict(new_in, data_id="AC0123456789ABCDEF0123456789ABCD", chat_title="+65 9123 4567",
+                     pre="[22:25, 11/12/2026] +65 9123 4567: ")
+        self.send(batch(new_in, new_out, guessed, phone))
+        conv_ids = sorted(c["_id"] for c in self.colls.conversations.find({}))
+        self.assertEqual(conv_ids, ["wa:6580000000:6591234567", "wa:6580000000:name:Alice"])
+        alice = self.colls.conversations.find_one({"_id": "wa:6580000000:name:Alice"})
+        self.assertEqual((alice["counts"]["in"], alice["counts"]["out"]), (1, 2))   # author != chat name -> ours
+        self.assertEqual(alice["customer"]["name"], "Alice")
+        self.assertEqual(self.colls.messages.find_one({"text": "yes"})["origin"], "business_app")
+        self.assertEqual(self.colls.conversations.find_one({"_id": "wa:6580000000:6591234567"})["customer"]["phone"],
+                         "+6591234567")
+
     def test_unknown_own_number_falls_back_to_device(self):
         self.send(batch(item(), wid=None))
         self.assertEqual(self.colls.conversations.find_one({})["_id"], "wa:web:shop-pc:6591234567")

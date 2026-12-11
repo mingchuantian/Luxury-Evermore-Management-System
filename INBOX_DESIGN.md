@@ -111,8 +111,11 @@
 - 每批原样存进 `inbox_events`：`kind = wa_web_capture`（有内容）或 `wa_web_heartbeat`（每 5 分钟报平安，
   `body.state.logged_in` 表示网页是否登录），另加 `device`（哪台电脑）。
 - 批内 `items[]`：`kind = message`（有 `data_id`，解析成消息）或 `chat_preview`（左侧列表的预览，只留在原始事件里）。
-- 消息 `_id` = `wa:<我们的号码>:<data_id>`，`data_id` = `true|false_<对话 jid>_<消息 ID>[_<群成员>]`；
-  `source = web_capture`；自己发的 `origin = business_app`，客人的 `origin = customer`。
+- 消息 `_id` = `wa:<我们的号码>:<data_id>`；`source = web_capture`；自己发的 `origin = business_app`，客人的 `origin = customer`。
+  `data_id` 旧版网页是 `true|false_<对话 jid>_<消息 ID>[_<群成员>]`；**2026 年 12 月起只剩消息 ID**，
+  网页上也找不到号码。这时方向由插件按气泡“尾巴”判断（`tail-in` 客人 / `tail-out` 我们，没尾巴的跟上一条同一个人），
+  对话按对话名归档：名字本身是号码时用号码，否则 `name:<手机里保存的联系人名>`
+  （改了联系人名会变成新对话；以后接官方 API 拿到号码时再合并）。
 - 时间：从 `data-pre-plain-text`（`[10:21 pm, 11/12/2026] 名字: `）解析，只到分钟，日月顺序按电脑语言自动判断；
   没有文字的照片用气泡上的时钟推算，第一次记录后不再改动。`wa_web.date_from_text` 标明是哪一种。
 - 插件版本记录在每批的 `ext_version`；网页结构变了只需要升级插件和解析器，旧事件可以 `reprocess_events` 重新解析。

@@ -8,10 +8,12 @@ and posts batches to ``/inbox/capture/wa-web``. Each batch is stored verbatim in
 
 Identifiers
 -----------
-WhatsApp Web marks each message row with ``data-id`` =
-``<fromMe true|false>_<chat jid>_<message id>[_<participant jid>]``.
-That string is unique and stable, so it is the message ``external_id``; replays,
-re-renders and two computers watching the same number all merge.
+WhatsApp Web marks each message row with ``data-id``. Until late 2026 it was
+``<fromMe true|false>_<chat jid>_<message id>[_<participant jid>]``; since Dec 2026 it is the
+bare message id, so the extension also sends ``from_me`` (read from the bubble) and the chat
+title, and a chat without a visible number is keyed ``name:<contact name>``. Either way the
+``data-id`` is the message ``external_id``: replays, re-renders and two computers watching the
+same number all merge.
 
 Batch format (``v`` 1)::
 
@@ -44,6 +46,8 @@ MAX_ITEMS = 500
 MAX_TEXT = 20000
 
 _DATA_ID = re.compile(r"^(true|false)_([^_]+@[a-z.]+)_([A-Za-z0-9]+)(?:_(.+))?$")
+_BARE_ID = re.compile(r"^[A-Za-z0-9]{8,64}$")          # WhatsApp Web since Dec 2026: message id only
+_PHONE = re.compile(r"^\+?[\d\s\-()]{7,}$")
 _PRE = re.compile(
     r"^\s*\[\s*(\d{1,2})[:.](\d{2})(?:[:.]\d{2})?\s*([ap]\.?\s?m\.?)?\s*,\s*"
     r"(\d{1,4})[/.\-](\d{1,2})[/.\-](\d{1,4})\s*\]\s*(.*?)\s*:?\s*$",
@@ -93,6 +97,17 @@ def parse_data_id(data_id: str) -> Optional[Dict[str, Any]]:
         return None
     from_me, chat, msg_id, participant = match.groups()
     return {"from_me": from_me == "true", "chat_jid": chat, "msg_id": msg_id, "participant": participant}
+
+
+def customer_from_title(title: Optional[str]) -> str:
+    """Chat key when WhatsApp Web no longer shows the chat's number: the phone if the title is
+    one, else the contact name as saved on the phone (``name:<title>``)."""
+    title = (title or "").strip()
+    if not title:
+        return "unknown"
+    if _PHONE.match(title):
+        return re.sub(r"\D", "", title)
+    return "name:" + title[:120]
 
 
 def jid_user(jid: Optional[str]) -> str:
@@ -182,23 +197,35 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
         if item.get("kind") != "message":
             result["unhandled"].append(str(item.get("kind") or "unknown"))
             continue
-        ids = parse_data_id(item.get("data_id") or "")
+        data_id = str(item.get("data_id") or "").strip()
+        ids = parse_data_id(data_id)
+        title = _clean_text(item.get("chat_title"))
+        if not ids and _BARE_ID.match(data_id):
+            ids = {"from_me": None, "chat_jid": None, "msg_id": data_id, "participant": None}
         if not ids:
             result["unhandled"].append("message_without_id")
             continue
         seen_at = inbox._from_iso(item.get("seen_at")) or event.get("received_at") or now
         sent_at, author = parse_pre(item.get("pre") or "", seen_at, tz_offset)
         exact = sent_at is not None
+        from_me = ids["from_me"]
+        if from_me is None:
+            from_me = item.get("from_me") if isinstance(item.get("from_me"), bool) else None
+        if from_me is None and author and title:
+            from_me = author.strip() != title.strip()    # in a 1:1 chat the customer's lines carry the chat's name
+        if from_me is None:
+            from_me = False
+            result["unhandled"].append("direction_guessed")
         if sent_at is None:
             # Photos without a caption carry no date: keep the time from the first sighting
             # (a page reload must not move an old photo to "now").
             known = colls.messages.find_one(
-                {"_id": inbox.message_key(inbox.CHANNEL_WHATSAPP, account_id, str(item.get("data_id")).strip())},
+                {"_id": inbox.message_key(inbox.CHANNEL_WHATSAPP, account_id, data_id)},
                 {"sent_at": 1})
             sent_at = (known or {}).get("sent_at") or parse_time_label(item.get("time_label") or "", seen_at,
                                                                        tz_offset) or seen_at
-        customer_id = jid_user(ids["chat_jid"])
-        direction = inbox.DIRECTION_OUT if ids["from_me"] else inbox.DIRECTION_IN
+        customer_id = jid_user(ids["chat_jid"]) if ids["chat_jid"] else customer_from_title(title)
+        direction = inbox.DIRECTION_OUT if from_me else inbox.DIRECTION_IN
         msg_type = item.get("type") if item.get("type") in _TYPES else "other"
         text = _clean_text(item.get("text"))
         fields: Dict[str, Any] = {"type": msg_type, "wa_web": {
@@ -210,24 +237,26 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
             fields["attachments"] = [{"type": msg_type}]
         if msg_type == "deleted":
             fields["deleted"] = True
-        sender, recipient = (account_id, customer_id) if ids["from_me"] else (
+        sender, recipient = (account_id, customer_id) if from_me else (
             jid_user(ids["participant"]) or customer_id, account_id)
         key, _ = inbox.upsert_message(
             colls, channel=inbox.CHANNEL_WHATSAPP, account_id=account_id, customer_id=customer_id,
-            external_id=item["data_id"].strip(), direction=direction,
-            origin=inbox.ORIGIN_BUSINESS_APP if ids["from_me"] else inbox.ORIGIN_CUSTOMER,
+            external_id=data_id, direction=direction,
+            origin=inbox.ORIGIN_BUSINESS_APP if from_me else inbox.ORIGIN_CUSTOMER,
             source=SOURCE_WEB_CAPTURE, sender_id=sender, recipient_id=recipient,
             sent_at=sent_at, fields=fields, raw=item, event_id=event["_id"], now=now,
             result=result, replace_content=True)
-        title = _clean_text(item.get("chat_title"))
         conv = inbox.conversation_key(inbox.CHANNEL_WHATSAPP, account_id, customer_id)
-        update: Dict[str, Any] = {"customer.wa_jid": ids["chat_jid"],
-                                  "customer.is_group": ids["chat_jid"].endswith("@g.us")}
+        update: Dict[str, Any] = {}
+        if ids["chat_jid"]:
+            update["customer.wa_jid"] = ids["chat_jid"]
+            update["customer.is_group"] = ids["chat_jid"].endswith("@g.us")
         if title:
             update["customer.name"] = title[:200]
         if customer_id.isdigit():
             update["customer.phone"] = "+" + customer_id
-        colls.conversations.update_one({"_id": conv}, {"$set": update})
+        if update:
+            colls.conversations.update_one({"_id": conv}, {"$set": update})
 
 
 def devices_status(colls: "inbox.Collections", env=os.environ) -> List[Dict[str, Any]]:

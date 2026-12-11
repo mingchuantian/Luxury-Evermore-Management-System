@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LE WhatsApp 记录",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "把 WhatsApp 网页版上已经显示的消息记录到 Luxury Evermore 管理系统。只读，不会发消息。",
   "permissions": ["storage", "alarms"],
   "host_permissions": [

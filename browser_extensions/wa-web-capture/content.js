@@ -4,7 +4,8 @@
   "use strict";
 
   const EXT_VERSION = chrome.runtime.getManifest().version;
-  const DATA_ID = /^(true|false)_[^_]+@[a-z.]+_[A-Za-z0-9]+/;
+  // Old: "true_<chat jid>_<id>"; since Dec 2026: the bare message id.
+  const DATA_ID = /^(true|false)_[^_]+@[a-z.]+_[A-Za-z0-9]+|^[A-Za-z0-9]{8,64}$/;
   const SCAN_DELAY_MS = 600;
   const FLUSH_EVERY_MS = 2000;
   const HEARTBEAT_EVERY_MS = 5 * 60 * 1000;
@@ -46,7 +47,28 @@
   function iconsIn(el) {
     const names = new Set();
     el.querySelectorAll("[data-icon]").forEach((n) => names.add(n.getAttribute("data-icon")));
+    el.querySelectorAll("[data-testid]").forEach((n) => {
+      const id = n.getAttribute("data-testid");
+      if (/^tail-(in|out)$/.test(id)) names.add(id);
+    });
     return Array.from(names).slice(0, 20);
+  }
+
+  function authorOf(pre) {
+    const m = /\]\s*(.*?):\s*$/.exec(pre || "");
+    return m ? m[1].trim() : "";
+  }
+
+  // Who sent it: the bubble "tail" marks the first bubble of each run (tail-in = customer,
+  // tail-out = us); bubbles without a tail belong to the run above; otherwise compare the
+  // author in the header text with the chat's name.
+  function directionOf(icons, pre, title, previous) {
+    if (icons.includes("tail-out")) return true;
+    if (icons.includes("tail-in")) return false;
+    if (previous !== null) return previous;
+    const author = authorOf(pre);
+    if (author && title) return author !== title.trim();
+    return null;
   }
 
   function guessType(el, text, icons) {
@@ -75,23 +97,30 @@
     if (!main) return;
     const title = chatTitle();
     const seenAt = new Date().toISOString();
+    let previous = null;
     main.querySelectorAll("[data-id]").forEach((el) => {
       const dataId = el.getAttribute("data-id") || "";
       if (!DATA_ID.test(dataId)) return;
       if (el.parentElement && el.parentElement.closest("[data-id]")) return;   // nested copy
+      if (!el.querySelector("[data-testid='msg-container'], [data-pre-plain-text], img, [data-icon]")) {
+        previous = null;            // placeholder row (not drawn yet): the run is broken
+        return;
+      }
       const copyable = el.querySelector("[data-pre-plain-text]");
       const pre = copyable ? copyable.getAttribute("data-pre-plain-text") || "" : "";
       const textNode = copyable ? copyable.querySelector(".selectable-text") : null;
       const text = textOf(textNode).trim();
       const icons = iconsIn(el);
       const type = guessType(el, text, icons);
+      const fromMe = directionOf(icons, pre, title, previous);
+      previous = fromMe;
       const meta = el.querySelector("[data-testid='msg-meta'] span, div[role='button'] span[dir='auto']");
       const timeLabel = meta ? (meta.textContent || "").trim().slice(0, 20) : "";
-      const fingerprint = `${type}|${text}`;
+      const fingerprint = `${type}|${text}|${fromMe}`;
       if (sentMessages.get(dataId) === fingerprint) return;
       sentMessages.set(dataId, fingerprint);
       buffer.push({
-        kind: "message", data_id: dataId, chat_title: title, pre, text: text || null, type,
+        kind: "message", data_id: dataId, chat_title: title, from_me: fromMe, pre, text: text || null, type,
         icons, time_label: timeLabel, seen_at: seenAt,
       });
     });
