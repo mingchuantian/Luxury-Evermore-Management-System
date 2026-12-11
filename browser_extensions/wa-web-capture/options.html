@@ -19,12 +19,9 @@
 
   <h2>自动记录新消息</h2>
   <label class="check"><input id="autoOpen" type="checkbox">
-    <span><b>自动打开有新消息的对话</b><br><span class="muted">左边列表有新消息（客人发来的，或手机上回复的）时，自动点开那个对话把消息记下来。
-    有人在用这台电脑（1 分钟内动过鼠标或键盘）时会先等。适合没人用的常开电脑。<br>
-    注意：点开对话后客人那边会显示蓝色“已读”。</span></span>
-  </label>
-  <label class="check"><input id="restoreUnread" type="checkbox">
-    <span><b>记完后把对话标回“未读”</b><br><span class="muted">这样手机上的未读红点不会因为插件点开而消失。</span></span>
+    <span><b>自动打开有新消息的对话</b><br><span class="muted">对话里的新消息<b>在手机上看过之后</b>（未读红点消失），插件自动点开这个对话，把消息和前面的上下文记下来；
+    你在手机上回复的也会记。还没看过的对话不会碰，手机上的红点和通知照常。
+    有人在用这台电脑（1 分钟内动过鼠标或键盘）时会先等。</span></span>
   </label>
   <label>第一次打开某个对话时，往上翻几屏加载更早的记录
     <input id="historyScreens" type="number" min="0" max="30" step="1">

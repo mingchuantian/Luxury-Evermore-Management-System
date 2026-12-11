@@ -1,13 +1,11 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const DEFAULTS = { server: "https://bagradar.com", token: "", autoOpen: false, restoreUnread: true,
-                   historyScreens: 5, keepTab: true };
+const DEFAULTS = { server: "https://bagradar.com", token: "", autoOpen: false, historyScreens: 5, keepTab: true };
 
 chrome.storage.local.get(DEFAULTS, (s) => {
   $("server").value = s.server;
   $("token").value = s.token;
   $("autoOpen").checked = !!s.autoOpen;
-  $("restoreUnread").checked = !!s.restoreUnread;
   $("historyScreens").value = s.historyScreens;
   $("keepTab").checked = !!s.keepTab;
 });
@@ -21,7 +19,7 @@ async function save() {
   const screens = Math.max(0, Math.min(30, parseInt($("historyScreens").value, 10) || 0));
   await chrome.storage.local.set({
     server, token: $("token").value.trim(), autoOpen: $("autoOpen").checked,
-    restoreUnread: $("restoreUnread").checked, historyScreens: screens, keepTab: $("keepTab").checked,
+    historyScreens: screens, keepTab: $("keepTab").checked,
   });
   $("out").textContent = "已保存";
   return true;

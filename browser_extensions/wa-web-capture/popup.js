@@ -36,6 +36,10 @@ function render() {
       html += line("累计记录消息", String(status.total_messages || 0));
       html += line("24 小时内自动打开", `${opened.filter((t) => t > dayAgo).length} 次`);
       if (page.waiting) html += line("等着打开的对话", String(page.waiting));
+      if (status.last_open) {
+        const o = status.last_open;
+        html += line("最近自动打开", o.ok ? `${esc(o.title)} ✓（${ago(o.at)}）` : `<span class="bad">${esc(o.title)}：${esc(o.error || "失败")}</span>`);
+      }
       if (status.last_reload_at) html += line("最近自动刷新", `${ago(status.last_reload_at)}`);
       if (status.last_reload_reason) html += `<p class="muted small">刷新原因：${esc(status.last_reload_reason)}</p>`;
       if (status.last_error) html += `<p class="bad">上传失败：${esc(status.last_error)}（${ago(status.last_error_at)}）</p>`;
@@ -54,9 +58,16 @@ $("options").addEventListener("click", () => chrome.runtime.openOptionsPage());
 $("openNow").addEventListener("click", () => {
   $("out").textContent = "检查中…";
   chrome.runtime.sendMessage({ type: "open-now" }, (r) => {
-    if (!r || !r.ok) $("out").textContent = (r && r.message) || "没成功";
-    else $("out").textContent = r.opened ? `已打开并记录「${r.opened}」` : "左边列表里没有未读的对话";
+    if (r && r.ok) $("out").textContent = `已打开并记录「${r.title}」`;
+    else $("out").textContent = (r && (r.message || (r.title ? `「${r.title}」${r.error || "没打开"}` : r.error))) || "没成功";
     render();
+  });
+});
+$("diag").addEventListener("click", () => {
+  chrome.runtime.sendMessage({ type: "diagnostics" }, async (r) => {
+    if (!r || !r.ok) { $("out").textContent = (r && r.message) || "没拿到"; return; }
+    try { await navigator.clipboard.writeText(r.text); $("out").textContent = "已复制（只有页面结构，没有聊天内容），可以发给开发者"; }
+    catch (e) { $("out").textContent = r.text; }
   });
 });
 render();

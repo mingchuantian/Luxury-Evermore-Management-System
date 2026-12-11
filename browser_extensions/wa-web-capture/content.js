@@ -17,11 +17,12 @@
   const MAX_PREVIEW_ROWS = 40;
   const PERSON_IDLE_MS = 60 * 1000;      // auto-open waits this long after the last mouse/keyboard use
   const TOP_ROWS_WATCHED = 8;
-  const DEFAULTS = { paused: false, autoOpen: false, restoreUnread: true, historyScreens: 5 };
+  const DEFAULTS = { paused: false, autoOpen: false, historyScreens: 5 };
 
   const sentMessages = new Map();   // data-id -> fingerprint of what we last sent
-  const rowSignature = new Map();   // chat title -> fingerprint of its row in the list
-  const handledLines = new Map();   // chat title -> preview text when we last opened it ourselves
+  const rowSignature = new Map();   // chat title -> fingerprint of its row in the list (for previews)
+  const rowState = new Map();       // chat title -> {key, unread} last time we looked
+  const handledLines = new Map();   // chat title -> preview text already recorded
   let listBaselined = false;
   let buffer = [];
   let scanTimer = null;
@@ -188,35 +189,49 @@
     return { title, lines, unread };
   }
 
-  // The row's text without the unread counter (which our own "mark as unread" changes).
+  // The row's text without the unread counter.
   function previewKey(info) {
     return info.lines.filter((l) => !/^\d{1,4}$/.test(l)).join("|");
   }
 
+  const norm = (t) => (t || "").replace(/[\u200e\u200f\u202a-\u202e]/g, "").replace(/\s+/g, " ").trim();
+
+  function enqueue(title) {
+    if (!queue.includes(title)) queue.push(title);
+  }
+
+  // When to open a chat: only after its unread mark is gone (read on the phone, so the phone
+  // keeps its red dot and notification), and only when its last line changed since we recorded it.
   function scanList() {
     const rows = chatRows();
     if (!rows.length) return;
     const seenAt = new Date().toISOString();
-    const open = chatTitle();
+    const open = norm(chatTitle());
     rows.slice(0, MAX_PREVIEW_ROWS).forEach((row, index) => {
       const info = rowInfo(row);
       if (!info.title || !info.lines.length) return;
       const fingerprint = info.lines.join("|") + "|" + info.unread;
       const before = rowSignature.get(info.title);
-      if (before === fingerprint) return;
-      rowSignature.set(info.title, fingerprint);
-      const changed = listBaselined && before !== undefined;
-      const appeared = listBaselined && before === undefined;
-      if (info.unread || changed || appeared) {
-        buffer.push({ kind: "chat_preview", chat_title: info.title, lines: info.lines, unread: info.unread,
-                      position: index, seen_at: seenAt });
+      if (before !== fingerprint) {
+        rowSignature.set(info.title, fingerprint);
+        if (listBaselined && (info.unread || before !== undefined)) {
+          buffer.push({ kind: "chat_preview", chat_title: info.title, lines: info.lines, unread: info.unread,
+                        position: index, seen_at: seenAt });
+        }
       }
-      // Something new in this chat (a customer wrote, or we replied from the phone): open it later.
-      const linesKey = previewKey(info);
-      // (our own "mark as unread" changes only the badge, not the text: that is not news)
-      const fresh = handledLines.get(info.title) !== linesKey &&
-        (info.unread > 0 || ((changed || appeared) && index < TOP_ROWS_WATCHED));
-      if (fresh && info.title !== open && !queue.includes(info.title)) queue.push(info.title);
+      const key = previewKey(info);
+      const prev = rowState.get(info.title);
+      rowState.set(info.title, { key, unread: info.unread });
+      if (!prev) {                                   // first sight (start-up, or scrolled into view)
+        if (!info.unread) handledLines.set(info.title, key);
+        return;
+      }
+      if (norm(info.title) === open) {               // open right now: recorded live
+        handledLines.set(info.title, key);
+        return;
+      }
+      if (info.unread > 0) return;                   // not read on the phone yet: leave it alone
+      if (handledLines.get(info.title) !== key) enqueue(info.title);
     });
     listBaselined = true;
   }
@@ -226,19 +241,62 @@
     return chatRows().find((row) => rowInfo(row).title === title) || null;
   }
 
-  function press(el, kind = "click") {
-    const target = el.querySelector("[role='gridcell'], [role='button'], [tabindex]") || el;
-    const rect = target.getBoundingClientRect();
-    const opts = { bubbles: true, cancelable: true, view: window, clientX: rect.left + rect.width / 2,
-                   clientY: rect.top + rect.height / 2, button: kind === "context" ? 2 : 0 };
-    if (kind === "context") {
-      target.dispatchEvent(new MouseEvent("contextmenu", opts));
+  function fire(target, method) {
+    if (method === "click") {          // what WhatsApp Web responds to (checked on the real page, Dec 2026)
+      target.click();
       return;
     }
-    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
-      const Ctor = type.startsWith("pointer") ? PointerEvent : MouseEvent;
-      target.dispatchEvent(new Ctor(type, opts));
+    const rect = target.getBoundingClientRect();
+    const at = { bubbles: true, cancelable: true, composed: true, view: window,
+                 clientX: rect.left + Math.min(rect.width / 2, 120), clientY: rect.top + rect.height / 2 };
+    if (method === "enter") {
+      if (typeof target.focus === "function") target.focus();
+      for (const type of ["keydown", "keypress", "keyup"]) {
+        target.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, key: "Enter", code: "Enter",
+                                                       keyCode: 13, which: 13 }));
+      }
+      return;
     }
+    for (const type of ["pointerover", "mouseover", "pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+      const Ctor = type.startsWith("pointer") ? PointerEvent : MouseEvent;
+      target.dispatchEvent(new Ctor(type, { ...at, button: 0, buttons: type.endsWith("down") ? 1 : 0,
+                                            pointerType: "mouse", isPrimary: true }));
+    }
+  }
+
+  // Places in a chat row that might open it (never the photo, which opens the profile picture).
+  function clickTargets(row) {
+    const name = row.querySelector("span[title]");
+    const list = [row, row.firstElementChild, row.querySelector("[role='gridcell']"), row.querySelector("[tabindex]"),
+                  name && name.parentElement, name, name && name.closest("[role='gridcell'], [tabindex]")];
+    const seen = new Set();
+    return list.filter((el) => el && !seen.has(el) && seen.add(el) &&
+                       !el.closest("img, [data-testid*='avatar' i], [data-testid*='photo' i]"));
+  }
+
+  // Try the ways of opening a chat one by one, checking each time whether it really opened;
+  // the way that works is remembered and tried first next time.
+  async function openChat(title) {
+    const { clickRecipe = null } = await chrome.storage.local.get("clickRecipe");
+    const tries = [];
+    const recipes = [];
+    const count = Math.max(1, (findRow(title) ? clickTargets(findRow(title)).length : 1));
+    // (the full press-and-release sequence opened the wrong place in a test, so it is not tried)
+    for (const method of ["click", "enter"]) for (let i = 0; i < count; i++) recipes.push({ i, method });
+    if (clickRecipe) recipes.unshift(clickRecipe);
+    for (const recipe of recipes) {
+      const row = findRow(title);
+      if (!row) return { ok: false, error: "列表里找不到这个对话", tries };
+      const target = clickTargets(row)[recipe.i];
+      if (!target) continue;
+      fire(target, recipe.method);
+      tries.push(`${recipe.method}#${recipe.i}`);
+      if (await waitFor(() => norm(chatTitle()) === norm(title), 2500)) {
+        await chrome.storage.local.set({ clickRecipe: recipe });
+        return { ok: true, tries };
+      }
+    }
+    return { ok: false, error: "点不开这个对话", tries };
   }
 
   async function waitFor(check, timeoutMs) {
@@ -282,22 +340,6 @@
     return steps;
   }
 
-  async function markUnread(title) {
-    const row = findRow(title);
-    if (!row) return false;
-    press(row, "context");
-    await sleep(500);
-    const item = Array.from(document.querySelectorAll("[role='application'] li, [role='menu'] [role='menuitem'], li[role='button'], div[role='button']"))
-      .find((n) => /^(mark as unread|标记为未读|標示為未讀)$/i.test((n.innerText || "").trim()));
-    if (item) {
-      press(item);
-      await sleep(300);
-      return true;
-    }
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    return false;
-  }
-
   async function recordOpenings() {
     const { opened = [] } = await chrome.storage.local.get("opened");
     const dayAgo = Date.now() - 24 * 3600 * 1000;
@@ -307,17 +349,18 @@
   }
 
   async function openNext(force = false) {
-    if (busy || !queue.length) return;
-    if (!force && (!settings.autoOpen || settings.paused || personActive() || pageState() !== "ok")) return;
+    if (busy || !queue.length) return null;
+    if (!force && (!settings.autoOpen || settings.paused || personActive() || pageState() !== "ok")) return null;
     busy = true;
     const title = queue.shift();
+    let result = { ok: false, title };
     try {
       const row = findRow(title);
-      if (!row) return;                                   // scrolled out of the list: next change brings it back
-      const hadUnread = rowInfo(row).unread > 0;
-      press(row);
-      const opened = await waitFor(() => chatTitle() === title, 8000);
-      if (!opened) return;
+      if (!row) return (result = { ...result, error: "列表里找不到这个对话" });
+      if (rowInfo(row).unread > 0 && !force) return (result = { ...result, error: "还没在手机上看过" });
+      const opened = await openChat(title);
+      result = { ...result, ...opened };
+      if (!opened.ok) return result;
       await sleep(jitter(1200));
       scan(true);
       const { deep = {} } = await chrome.storage.local.get("deep");
@@ -329,15 +372,43 @@
       }
       scan(true);
       flush();
-      if (hadUnread && settings.restoreUnread) await markUnread(title);
       const after = findRow(title);
       if (after) handledLines.set(title, previewKey(rowInfo(after)));
       await recordOpenings();
+      return result;
     } catch (e) {
-      console.warn("[LE WhatsApp 记录] auto-open failed", e);
+      return (result = { ...result, error: String(e && e.message || e) });
     } finally {
       busy = false;
+      send({ type: "open-result", result: { ...result, at: new Date().toISOString() } });
     }
+  }
+
+  // Masked page structure for troubleshooting: tags, roles and attribute names only —
+  // every letter and digit is replaced, so no chat text, names or numbers leave the page.
+  function diagnostics() {
+    const mask = (v) => (v || "").replace(/[0-9]/g, "9").replace(/[A-Za-z\u00C0-\uFFFF]/g, "x").slice(0, 24);
+    const skip = new Set(["class", "style", "src", "href", "alt", "dir"]);
+    const describe = (el, depth, max, out) => {
+      if (!el || depth > max || out.length > 70) return out;
+      const attrs = Array.from(el.attributes).filter((a) => !skip.has(a.name))
+        .map((a) => `${a.name}=${/^(title|aria-label)$/.test(a.name) ? mask(a.value) : a.value.slice(0, 40).replace(/[A-Za-z0-9]{12,}/g, "#")}`);
+      out.push("  ".repeat(depth) + el.tagName.toLowerCase() + (attrs.length ? `[${attrs.join(" ")}]` : ""));
+      Array.from(el.children).forEach((c) => describe(c, depth + 1, max, out));
+      return out;
+    };
+    const side = document.querySelector("#pane-side");
+    const rows = chatRows();
+    const parents = [];
+    for (let a = rows[0]; a && a !== side; a = a.parentElement) parents.push(a.tagName.toLowerCase() + (a.getAttribute("role") ? `[role=${a.getAttribute("role")}]` : ""));
+    return JSON.stringify({
+      ext: EXT_VERSION, page: pageState(), rows: rows.length,
+      listitems: side ? side.querySelectorAll("[role='listitem']").length : 0,
+      gridrows: side ? side.querySelectorAll("[role='row']").length : 0,
+      headerTitle: !!(document.querySelector("#main header span[title]")), parents,
+      firstRow: rows[0] ? describe(rows[0], 0, 9, []) : null,
+      header: describe(document.querySelector("#main header"), 0, 5, []),
+    }, null, 1);
   }
 
   // ---------------------------------------------------------------- sending
@@ -399,12 +470,24 @@
 
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (message.type === "open-now") {
-      // From the popup: check the list right away, even if a person is using the computer.
+      // From the popup: try right away, even if a person is using the computer.
       scan(true);
-      const first = chatRows().map(rowInfo).find((r) => r.unread > 0);
-      if (first && !queue.includes(first.title)) queue.unshift(first.title);
-      openNext(true).then(() => reply({ ok: true, opened: first ? first.title : null }));
+      if (!queue.length) {
+        const rows = chatRows().map(rowInfo);
+        const pick = rows.find((r) => !r.unread && handledLines.get(r.title) !== previewKey(r) && norm(r.title) !== norm(chatTitle()))
+          || rows.find((r) => !r.unread && norm(r.title) !== norm(chatTitle()));
+        if (pick) queue.unshift(pick.title);
+      }
+      if (!queue.length) {
+        reply({ ok: false, message: "列表里没有可以打开的对话（有未读的要先在手机上看过）" });
+        return false;
+      }
+      openNext(true).then((r) => reply(r || { ok: false, message: "正在处理另一个对话，稍后再试" }));
       return true;
+    }
+    if (message.type === "diagnostics") {
+      reply({ ok: true, text: diagnostics() });
+      return false;
     }
     if (message.type === "ping") {
       reply({ ok: true, page: pageState() });
