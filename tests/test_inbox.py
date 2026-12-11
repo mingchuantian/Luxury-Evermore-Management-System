@@ -180,6 +180,20 @@ class ParsingTests(Base):
         self.assertIn("messaging.something_new", result["unhandled"])
         self.assertEqual(self.colls.events.find_one({})["parse"]["unhandled"], ["messaging.something_new"])
 
+    def test_standby_deliveries_are_read_like_messages(self):
+        body = {"object": "instagram", "entry": [{"id": ACCOUNT, "time": ms(NOW),
+                                                  "standby": [incoming("sb1", "while the AI agent has the chat")]}]}
+        self.assertEqual(self.feed(body)["status"], "ok")
+        self.assertEqual(self.msg("sb1")["text"], "while the AI agent has the chat")
+        self.assertEqual(self.conv()["counts"], {"in": 1})
+
+    def test_old_parser_version_events_are_reparsed(self):
+        body = {"object": "instagram", "entry": [{"id": ACCOUNT, "standby": [incoming("sb2", "hi")]}]}
+        event_id = inbox.record_event(self.colls, provider="meta", channel="instagram", kind="webhook", body=body, now=NOW)
+        self.colls.events.update_one({"_id": event_id}, {"$set": {"parse": {"status": "ok", "parser_version": 1}}})
+        self.assertEqual(inbox.reprocess_events(self.colls, now=NOW)["events"], 1)
+        self.assertEqual(self.msg("sb2")["text"], "hi")
+
     def test_other_objects_are_stored_but_ignored(self):
         result = self.feed({"object": "whatsapp_business_account", "entry": []})
         self.assertEqual(result["status"], "ignored")

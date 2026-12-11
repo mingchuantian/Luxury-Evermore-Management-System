@@ -3,6 +3,8 @@
 /meta/webhook        GET: subscription handshake.  POST: signed Meta events.
 /inbox/setup         Admin: configuration status, connection check, page subscription,
                      history import, recent conversations.
+/inbox/capture/*     WhatsApp Web capture extension (no login; per-computer token,
+                     see inbox_wa_web.py).
 """
 
 import json
@@ -11,6 +13,7 @@ import logging
 from flask import abort, jsonify, render_template, request
 
 from .. import inbox
+from .. import inbox_wa_web
 from .. import media_store
 from ..auth import ROLE_ADMIN, require_roles
 
@@ -18,6 +21,9 @@ logger = logging.getLogger(__name__)
 
 WEBHOOK_PATH = "/meta/webhook"
 MAX_WEBHOOK_BYTES = 5 * 1024 * 1024
+CAPTURE_PATH = "/inbox/capture/wa-web"
+CAPTURE_PING_PATH = "/inbox/capture/ping"
+MAX_CAPTURE_BYTES = 2 * 1024 * 1024
 
 
 def _media_store():
@@ -67,6 +73,51 @@ def register(app, colls: "inbox.Collections", config_factory=inbox.Config):
             logger.exception("Inbox follow-up could not be scheduled.")
         return "EVENT_RECEIVED", 200
 
+    # ------------------------------------------------- browser capture (WhatsApp Web)
+    def _capture_device():
+        return inbox_wa_web.device_for(request.headers.get("Authorization", ""))
+
+    @app.route(CAPTURE_PING_PATH, methods=["GET", "POST", "OPTIONS"])
+    def inbox_capture_ping():
+        if request.method == "OPTIONS":
+            return "", 204
+        device = _capture_device()
+        if not device:
+            return jsonify({"ok": False, "message": "设备令牌不对，或服务器还没配置 INBOX_CAPTURE_TOKENS"}), 401
+        return jsonify({"ok": True, "device": device, "server_time": inbox.utc_now().isoformat() + "Z"})
+
+    @app.route(CAPTURE_PATH, methods=["POST", "OPTIONS"])
+    def inbox_capture_wa_web():
+        if request.method == "OPTIONS":
+            return "", 204
+        device = _capture_device()
+        if not device:
+            return jsonify({"ok": False, "message": "设备令牌不对"}), 401
+        if (request.content_length or 0) > MAX_CAPTURE_BYTES:
+            return jsonify({"ok": False, "message": "too large"}), 413
+        raw = request.get_data(cache=True) or b""
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return jsonify({"ok": False, "message": "bad json"}), 400
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "message": "bad json"}), 400
+        items = body.get("items") or []
+        if not isinstance(items, list) or len(items) > inbox_wa_web.MAX_ITEMS:
+            return jsonify({"ok": False, "message": "bad items"}), 400
+        kind = inbox_wa_web.KIND_CAPTURE if items else inbox_wa_web.KIND_HEARTBEAT
+        event_id = inbox.record_event(colls, provider=inbox_wa_web.PROVIDER, channel=inbox.CHANNEL_WHATSAPP,
+                                      kind=kind, body=body, raw_size=len(raw),
+                                      headers=dict(request.headers), extra={"device": device})
+        stored = 0
+        if items:
+            result = inbox.process_event(colls, colls.events.find_one({"_id": event_id}))
+            stored = len(set(result["messages"]))
+        else:
+            colls.events.update_one({"_id": event_id}, {"$set": {"parse": {
+                "status": "ignored", "parser_version": inbox.PARSER_VERSION, "at": inbox.utc_now()}}})
+        return jsonify({"ok": True, "messages": stored})
+
     # --------------------------------------------------------------- admin
     @app.get("/inbox/setup")
     @require_roles(ROLE_ADMIN)
@@ -76,7 +127,9 @@ def register(app, colls: "inbox.Collections", config_factory=inbox.Config):
         conversations = inbox.recent_conversations(colls, limit=30)
         return render_template("inbox_setup.html", status=cfg.status(), stats=inbox.stats(colls),
                                callback_url=callback, conversations=conversations,
-                               display_name=inbox.display_name, media_ready=_media_store() is not None)
+                               display_name=inbox.display_name, media_ready=_media_store() is not None,
+                               capture_devices=inbox_wa_web.devices_status(colls),
+                               capture_url=request.url_root.rstrip("/").replace("http://", "https://"))
 
     @app.post("/inbox/setup/check")
     @require_roles(ROLE_ADMIN)

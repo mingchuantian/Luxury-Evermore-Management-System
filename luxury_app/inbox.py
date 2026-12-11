@@ -42,7 +42,7 @@ from pymongo import ASCENDING, DESCENDING
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-PARSER_VERSION = 1
+PARSER_VERSION = 3          # 2: also reads "standby" deliveries; 3: WhatsApp Web capture
 
 CHANNEL_INSTAGRAM = "instagram"
 CHANNEL_WHATSAPP = "whatsapp"
@@ -193,8 +193,13 @@ def verify_subscription(cfg: Config, mode: str, token: str, challenge: str) -> O
 # ----------------------------------------------------------------------- events
 def record_event(colls: Collections, *, provider: str, channel: str, kind: str, body: Any,
                  raw_size: int = 0, signature_ok: Optional[bool] = None,
-                 headers: Optional[Dict[str, str]] = None, now: Optional[datetime] = None) -> Any:
-    """Store a payload exactly as received. Returns the event _id."""
+                 headers: Optional[Dict[str, str]] = None, now: Optional[datetime] = None,
+                 extra: Optional[Dict[str, Any]] = None) -> Any:
+    """Store a payload exactly as received. Returns the event _id.
+
+    ``extra`` adds top-level descriptive fields (e.g. ``device`` for browser capture);
+    it can never replace the standard ones.
+    """
     now = now or utc_now()
     doc = {
         "v": SCHEMA_VERSION,
@@ -208,6 +213,8 @@ def record_event(colls: Collections, *, provider: str, channel: str, kind: str, 
         "body": body,
         "parse": {"status": "pending", "parser_version": PARSER_VERSION},
     }
+    for name, value in (extra or {}).items():
+        doc.setdefault(name, value)
     return colls.events.insert_one(doc).inserted_id
 
 
@@ -231,6 +238,10 @@ def process_event(colls: Collections, event: Dict[str, Any], cfg: Optional[Confi
         elif kind == SOURCE_BACKFILL and event.get("channel") == CHANNEL_INSTAGRAM:
             _process_instagram_backfill(colls, body, event["_id"], result, now,
                                         account_id=str(event.get("account_id") or ""))
+            status = "ok"
+        elif kind == "wa_web_capture":
+            from . import inbox_wa_web
+            inbox_wa_web.process_capture(colls, event, result, now)
             status = "ok"
         else:
             status = "ignored"
@@ -323,6 +334,10 @@ def _process_instagram_webhook(colls, body, event_id, result, now) -> None:
     for entry in body.get("entry") or []:
         account_id = str(entry.get("id") or "")
         for item in entry.get("messaging") or []:
+            _handle_ig_messaging(colls, account_id, item, event_id, result, now)
+        # "standby": the conversation is handled by another app (e.g. Meta's AI agent in
+        # Business Suite); we still receive every message, just not as the primary app.
+        for item in entry.get("standby") or []:
             _handle_ig_messaging(colls, account_id, item, event_id, result, now)
         for change in entry.get("changes") or []:          # comments, mentions …: kept raw for now
             result["unhandled"].append(f"changes.{change.get('field')}")
@@ -421,7 +436,7 @@ def _handle_ig_messaging(colls, account_id, item, event_id, result, now) -> None
         return
 
     result["unhandled"].append("messaging." + ",".join(sorted(k for k in item if k not in (
-        "sender", "recipient", "timestamp"))))
+        "sender", "recipient", "timestamp"))))   # e.g. pass/take_thread_control: kept raw
 
 
 def _process_instagram_backfill(colls, body, event_id, result, now, account_id: str) -> None:

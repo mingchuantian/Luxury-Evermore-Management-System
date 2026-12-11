@@ -97,9 +97,26 @@
   `inbox_ai_runs`（每次 AI 调用的输入输出，用于评估）、`inbox_drafts`（AI 草稿和人工修改记录）。
 - **读取一律经过** `normalize_message` / `normalize_conversation`：它们给缺少的字段补默认值，
   这就是"任何版本都能读 v1"的保证。字段改了含义，就用新字段名，旧字段保持原意。
-- **WhatsApp 接入时：** 同样的三个集合；`channel = whatsapp`，`account_id` = 我们的号码 ID（phone_number_id），
-  客人 ID = 客人的 WhatsApp 号码（wa_id）。历史同步的每一批作为 `kind = history_sync` 的事件存档；
-  在 WhatsApp Business App 里发出的消息（`smb_message_echoes`）标记为 `origin = business_app`。
+- **WhatsApp 接入时：** 同样的三个集合；`channel = whatsapp`，`account_id` = **我们的手机号码**（国家码开头、不带 +，
+  如 `6580000000`），客人 ID = 客人的 WhatsApp 号码（wa_id，同样格式）。这样网页插件记录的数据和以后官方 API
+  的数据落在同一个对话里；官方 API 的 phone_number_id 另存为字段，不当作 ID。历史同步的每一批作为
+  `kind = history_sync` 的事件存档；在 WhatsApp Business App 里发出的消息（`smb_message_echoes`）标记为
+  `origin = business_app`。
+
+## WhatsApp 网页插件（`provider = wa_web_ext`）
+
+过渡方案：电脑上的 Chrome 插件“LE WhatsApp 记录”（`browser_extensions/wa-web-capture/`）只读取 WhatsApp
+网页版已经显示的内容，批量 POST 到 `/inbox/capture/wa-web`。代码：`luxury_app/inbox_wa_web.py`。
+
+- 每批原样存进 `inbox_events`：`kind = wa_web_capture`（有内容）或 `wa_web_heartbeat`（每 5 分钟报平安，
+  `body.state.logged_in` 表示网页是否登录），另加 `device`（哪台电脑）。
+- 批内 `items[]`：`kind = message`（有 `data_id`，解析成消息）或 `chat_preview`（左侧列表的预览，只留在原始事件里）。
+- 消息 `_id` = `wa:<我们的号码>:<data_id>`，`data_id` = `true|false_<对话 jid>_<消息 ID>[_<群成员>]`；
+  `source = web_capture`；自己发的 `origin = business_app`，客人的 `origin = customer`。
+- 时间：从 `data-pre-plain-text`（`[10:21 pm, 11/12/2026] 名字: `）解析，只到分钟，日月顺序按电脑语言自动判断；
+  没有文字的照片用气泡上的时钟推算，第一次记录后不再改动。`wa_web.date_from_text` 标明是哪一种。
+- 插件版本记录在每批的 `ext_version`；网页结构变了只需要升级插件和解析器，旧事件可以 `reprocess_events` 重新解析。
+- 令牌：`.env` 的 `INBOX_CAPTURE_TOKENS=电脑名:令牌,…`，每台电脑一个；接口不需要登录，但没有正确令牌一律 401。
 
 ## 备份与恢复
 
@@ -113,3 +130,4 @@
   签名不对直接拒绝，也不存档。
 - 所有密钥只放在服务器 `.env` 里，代码和数据库里都没有。
 - 管理页 `/inbox/setup` 仅限 Admin。
+- 插件接口 `/inbox/capture/*` 不需要登录，每个请求必须带 `Authorization: Bearer <这台电脑的令牌>`。

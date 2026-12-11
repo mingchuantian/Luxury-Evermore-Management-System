@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "LE WhatsApp 记录",
+  "version": "0.1.0",
+  "description": "把 WhatsApp 网页版上已经显示的消息记录到 Luxury Evermore 管理系统。只读，不会发消息。",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": [
+    "https://web.whatsapp.com/*",
+    "https://bagradar.com/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "options_page": "options.html",
+  "action": { "default_title": "LE WhatsApp 记录", "default_popup": "popup.html" }
+}

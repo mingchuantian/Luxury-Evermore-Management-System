@@ -3,7 +3,8 @@ import secrets
 from flask import abort, request, session
 
 # Meta webhook: no browser session, every request is verified with the app secret signature.
-CSRF_EXEMPT_PATHS = frozenset({"/meta/webhook"})
+# WhatsApp Web capture extension: no browser session, every request carries a per-computer token.
+CSRF_EXEMPT_PATHS = frozenset({"/meta/webhook", "/inbox/capture/wa-web", "/inbox/capture/ping"})
 
 
 def init_csrf(app):

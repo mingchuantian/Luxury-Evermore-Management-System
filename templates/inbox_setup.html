@@ -1,7 +1,7 @@
 {% extends "layout.html" %}
 {% block content %}
 <div style="max-width: 900px;">
-  <h2>客服消息接入（Instagram）</h2>
+  <h2>客服消息接入（Instagram · WhatsApp）</h2>
   <p class="muted">这里只用来接通和检查。客人私信会实时存进系统；正式的客服工作台以后在这个基础上做。</p>
 
   <h3>1. 服务器配置</h3>
@@ -34,7 +34,33 @@
   </div>
   <div id="tool-out" class="muted" style="margin-top:10px; white-space:pre-wrap;"></div>
 
-  <h3 style="margin-top:24px;">4. 数据</h3>
+  <h3 style="margin-top:24px;">4. WhatsApp 网页插件</h3>
+  <p class="muted" style="font-size:13px;">装了“LE WhatsApp 记录”插件的电脑，只读取 WhatsApp 网页版上已经显示的消息并存进系统，不会替你发消息。
+    每台电脑一个令牌，写在服务器 <code>.env</code> 的 <code>INBOX_CAPTURE_TOKENS</code>（格式 <code>电脑名:令牌,电脑名:令牌</code>）。插件里的服务器地址填：</p>
+  <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+    <input type="text" readonly value="{{ capture_url }}" style="flex:1 1 420px; min-height:36px;" onclick="this.select()">
+    <button type="button" class="btn" data-copy="{{ capture_url }}">COPY</button>
+  </div>
+  {% if capture_devices %}
+  <table class="table" style="margin-top:10px;">
+    <thead><tr><th>电脑</th><th>最近联络</th><th>最近记录消息</th><th>WhatsApp 网页</th><th>插件版本</th></tr></thead>
+    <tbody>
+    {% for d in capture_devices %}
+      <tr>
+        <td>{{ d.name }}</td>
+        <td>{% if d.last_seen_at %}{{ d.last_seen_at|dt8 }}{% else %}<span class="muted">还没联络过</span>{% endif %}</td>
+        <td>{% if d.last_capture_at %}{{ d.last_capture_at|dt8 }}{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td>{% if d.logged_in is sameas true %}<span style="color:#1b7f3b;">已登录</span>{% elif d.logged_in is sameas false %}<span style="color:#b00020;">未登录（要扫码）</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td>{{ d.ext_version or "—" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">服务器还没有配置任何电脑的令牌。</p>
+  {% endif %}
+
+  <h3 style="margin-top:24px;">5. 数据</h3>
   <p>原始事件 {{ stats.events }}（解析失败 {{ stats.events_failed }}）· 消息 {{ stats.messages }} · 对话 {{ stats.conversations }}
     {% if stats.last_event_at %}· 最近收到 {{ stats.last_event_at|dt8 }}{% endif %}</p>
   {% if conversations %}
@@ -43,7 +69,7 @@
     <tbody>
     {% for c in conversations %}
       <tr>
-        <td>{{ display_name(c) }}{% if c.customer.name and c.customer.username %}<div class="muted" style="font-size:12px;">{{ c.customer.name }}</div>{% endif %}</td>
+        <td><span class="muted" style="font-size:11px;">{{ {"instagram": "IG", "whatsapp": "WA", "messenger": "FB"}.get(c.channel, c.channel) }}</span> {{ display_name(c) }}{% if c.customer.name and c.customer.username %}<div class="muted" style="font-size:12px;">{{ c.customer.name }}</div>{% endif %}</td>
         <td style="max-width:420px;">{% if c.last_message %}{% if c.last_message.direction == "out" %}<span class="muted">我们：</span>{% endif %}{{ c.last_message.text or ("[" ~ (c.last_message.type or "消息") ~ "]") }}{% endif %}</td>
         <td style="white-space:nowrap;">{{ c.last_message_at|dt8 }}</td>
         <td>{{ c.counts["in"] }}/{{ c.counts["out"] }}</td>

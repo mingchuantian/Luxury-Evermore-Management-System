@@ -47,7 +47,8 @@ def require_login(app, users_coll, idle_minutes: int = 20):
     Global login guard + idle timeout.
     Exempt routes: /login, /logout, /setup, /favicon.ico, static and the
     shared schedule (/schedule/<secret token>, checked by its own routes) and the
-    Meta webhook (/meta/webhook, signature-checked by its own route).
+    Meta webhook (/meta/webhook, signature-checked by its own route) and the
+    WhatsApp Web capture extension (/inbox/capture/*, token-checked by its own routes).
     """
     idle_delta = timedelta(minutes=idle_minutes)
 
@@ -65,6 +66,9 @@ def require_login(app, users_coll, idle_minutes: int = 20):
             return None
         # Meta webhook: every request is checked against the app secret signature by the route.
         if path == "/meta/webhook":
+            return None
+        # WhatsApp Web capture extension: every request carries a per-computer token checked by the route.
+        if path.startswith("/inbox/capture/"):
             return None
         # Require session
         if not session.get("user_id"):

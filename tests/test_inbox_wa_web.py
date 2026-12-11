@@ -1,0 +1,173 @@
+import json
+import unittest
+from datetime import datetime
+from unittest.mock import patch
+
+import mongomock
+from flask import Flask
+
+from luxury_app import inbox, inbox_wa_web
+from luxury_app.auth import require_login
+from luxury_app.routes.inbox import register as register_inbox
+from luxury_app.security import init_csrf
+
+TOKEN = "t" * 32
+ENV = {"INBOX_CAPTURE_TOKENS": f"shop-pc:{TOKEN}, short:abc"}
+OWN = "6580000000:12@c.us"
+CUST = "6591234567@c.us"
+SEEN = "2026-12-11T14:30:00.000Z"          # 22:30 Singapore
+
+
+def item(msg_id="3EB0AAA", from_me=False, text="hi", pre="[10:21 pm, 11/12/2026] Alice: ", **extra):
+    data = {"kind": "message", "data_id": f"{'true' if from_me else 'false'}_{CUST}_{msg_id}",
+            "chat_title": "Alice", "pre": pre, "text": text, "type": "text", "seen_at": SEEN}
+    data.update(extra)
+    return data
+
+
+def batch(*items, wid=OWN):
+    return {"v": 1, "ext_version": "0.1.0", "account": {"wid": wid}, "tz_offset_min": -480,
+            "state": {"logged_in": True}, "items": list(items)}
+
+
+class ParsingTests(unittest.TestCase):
+    def test_data_id(self):
+        ids = inbox_wa_web.parse_data_id(f"true_{CUST}_3EB0ABC123")
+        self.assertEqual(ids, {"from_me": True, "chat_jid": CUST, "msg_id": "3EB0ABC123", "participant": None})
+        group = inbox_wa_web.parse_data_id("false_120363000@g.us_ABCDEF_6591234567@c.us")
+        self.assertEqual((group["chat_jid"], group["participant"]), ("120363000@g.us", "6591234567@c.us"))
+        self.assertIsNone(inbox_wa_web.parse_data_id("garbage"))
+
+    def test_jid_user(self):
+        self.assertEqual(inbox_wa_web.jid_user('"6580000000:12@c.us"'), "6580000000")
+        self.assertEqual(inbox_wa_web.jid_user("1234@lid"), "1234@lid")
+        self.assertEqual(inbox_wa_web.jid_user("120363000@g.us"), "120363000@g.us")
+
+    def test_pre_picks_the_reading_closest_to_when_it_was_seen(self):
+        seen = datetime(2026, 12, 11, 14, 30)
+        # d/m/y, 12-hour clock, Singapore (UTC+8 → offset -480)
+        at, author = inbox_wa_web.parse_pre("[10:21 pm, 11/12/2026] Alice: ", seen, -480)
+        self.assertEqual((at, author), (datetime(2026, 12, 11, 14, 21), "Alice"))
+        # m/d/y with 24-hour clock
+        at, _ = inbox_wa_web.parse_pre("[22:21, 12/11/2026] Bob: ", seen, -480)
+        self.assertEqual(at, datetime(2026, 12, 11, 14, 21))
+        # yesterday, 2-digit year
+        at, _ = inbox_wa_web.parse_pre("[9:05 am, 10/12/26] +65 9123 4567: ", seen, -480)
+        self.assertEqual(at, datetime(2026, 12, 10, 1, 5))
+        # a phone clock a few minutes ahead must not flip the date to m/d
+        at, _ = inbox_wa_web.parse_pre("[10:38 pm, 11/12/2026] Alice: ", seen, -480)
+        self.assertEqual(at, datetime(2026, 12, 11, 14, 38))
+        self.assertEqual(inbox_wa_web.parse_pre("nothing", seen, 0), (None, None))
+
+    def test_tokens(self):
+        self.assertEqual(inbox_wa_web.capture_tokens(ENV), {TOKEN: "shop-pc"})   # too-short token ignored
+        self.assertEqual(inbox_wa_web.device_for("Bearer " + TOKEN, ENV), "shop-pc")
+        self.assertIsNone(inbox_wa_web.device_for("Bearer nope", ENV))
+        self.assertIsNone(inbox_wa_web.device_for("", ENV))
+
+
+class RouteTests(unittest.TestCase):
+    def setUp(self):
+        db = mongomock.MongoClient().db
+        self.colls = inbox.Collections.from_db(db)
+        self.users = db.users
+        app = Flask(__name__, template_folder="../templates")
+        app.secret_key = "x" * 40
+        app.add_url_rule("/login", "login", lambda: "login")
+        init_csrf(app)
+        register_inbox(app, self.colls)
+        require_login(app, self.users)
+        self.client = app.test_client()
+        patch.dict("os.environ", ENV).start()
+        self.addCleanup(patch.stopall)
+
+    def send(self, body, token=TOKEN):
+        return self.client.post("/inbox/capture/wa-web", data=json.dumps(body), content_type="application/json",
+                                headers={"Authorization": f"Bearer {token}"})
+
+    def test_ping(self):
+        ok = self.client.get("/inbox/capture/ping", headers={"Authorization": "Bearer " + TOKEN})
+        self.assertEqual((ok.status_code, ok.get_json()["device"]), (200, "shop-pc"))
+        self.assertEqual(self.client.get("/inbox/capture/ping").status_code, 401)
+
+    def test_capture_needs_token_but_no_login_or_csrf(self):
+        self.assertEqual(self.send(batch(item()), token="wrong-token-wrong-token").status_code, 401)
+        self.assertEqual(self.colls.events.count_documents({}), 0)
+        response = self.send(batch(item()))
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertEqual(response.get_json()["messages"], 1)
+
+    def test_messages_conversation_and_idempotency(self):
+        self.send(batch(item(), item("3EB0BBB", from_me=True, text="Hello Alice", pre="[10:25 pm, 11/12/2026] LE: ")))
+        self.send(batch(item()))   # re-render of the same row
+        self.assertEqual(self.colls.messages.count_documents({}), 2)
+        incoming = self.colls.messages.find_one({"direction": "in"})
+        self.assertEqual(incoming["_id"], f"wa:6580000000:false_{CUST}_3EB0AAA")
+        self.assertEqual((incoming["text"], incoming["origin"], incoming["source"]), ("hi", "customer", "web_capture"))
+        self.assertEqual(incoming["sent_at"], datetime(2026, 12, 11, 14, 21))
+        self.assertEqual(incoming["wa_web"]["author"], "Alice")
+        out = self.colls.messages.find_one({"direction": "out"})
+        self.assertEqual(out["origin"], "business_app")
+        conv = inbox.normalize_conversation(self.colls.conversations.find_one({}))
+        self.assertEqual(conv["_id"], "wa:6580000000:6591234567")
+        self.assertEqual((conv["customer"]["name"], conv["customer"]["phone"]), ("Alice", "+6591234567"))
+        self.assertEqual((conv["counts"]["in"], conv["counts"]["out"]), (1, 1))
+        self.assertEqual(conv["last_message"]["text"], "Hello Alice")
+        event = self.colls.events.find_one({})
+        self.assertEqual((event["provider"], event["device"], event["parse"]["status"]),
+                         ("wa_web_ext", "shop-pc", "ok"))
+
+    def test_edit_updates_text_and_media_rows(self):
+        self.send(batch(item(text="hi")))
+        self.send(batch(item(text="hi (edited)")))
+        self.send(batch(item("3EB0IMG", text=None, type="image")))
+        self.assertEqual(self.colls.messages.find_one({"_id": f"wa:6580000000:false_{CUST}_3EB0AAA"})["text"],
+                         "hi (edited)")
+        image = inbox.normalize_message(self.colls.messages.find_one({"type": "image"}))
+        self.assertEqual((image["text"], image["attachments"]), (None, [{"type": "image"}]))
+
+    def test_photo_time_survives_a_reload(self):
+        first = item("3EB0PIC", text=None, type="image", pre="", time_label="10:21 pm")
+        self.send(batch(first))
+        later = dict(first, seen_at="2026-12-12T03:00:00.000Z", time_label="10:21 pm")
+        self.send(batch(later))
+        doc = self.colls.messages.find_one({"type": "image"})
+        self.assertEqual(doc["sent_at"], datetime(2026, 12, 11, 14, 21))
+        self.assertFalse(doc["wa_web"]["date_from_text"])
+
+    def test_time_label(self):
+        seen = datetime(2026, 12, 11, 14, 30)       # 22:30 in Singapore
+        self.assertEqual(inbox_wa_web.parse_time_label("10:21 pm", seen, -480), datetime(2026, 12, 11, 14, 21))
+        self.assertEqual(inbox_wa_web.parse_time_label("23:50", seen, -480), datetime(2026, 12, 10, 15, 50))
+        self.assertIsNone(inbox_wa_web.parse_time_label("yesterday", seen, -480))
+
+    def test_previews_and_heartbeats_are_kept_raw_only(self):
+        self.send(batch({"kind": "chat_preview", "chat_title": "Bob", "preview": "you there?", "seen_at": SEEN}))
+        self.send(batch())
+        self.assertEqual(self.colls.messages.count_documents({}), 0)
+        kinds = sorted(e["kind"] for e in self.colls.events.find({}))
+        self.assertEqual(kinds, ["wa_web_capture", "wa_web_heartbeat"])
+        status = inbox_wa_web.devices_status(self.colls)
+        self.assertEqual([(d["name"], d["logged_in"]) for d in status], [("shop-pc", True)])
+
+    def test_unknown_own_number_falls_back_to_device(self):
+        self.send(batch(item(), wid=None))
+        self.assertEqual(self.colls.conversations.find_one({})["_id"], "wa:web:shop-pc:6591234567")
+
+    def test_reprocess_rebuilds_from_raw(self):
+        self.send(batch(item()))
+        self.colls.messages.delete_many({})
+        self.colls.events.update_many({}, {"$set": {"parse.parser_version": 1}})
+        counts = inbox.reprocess_events(self.colls)
+        self.assertEqual(counts["ok"], 1)
+        self.assertEqual(self.colls.messages.count_documents({}), 1)
+
+    def test_rejects_bad_payloads(self):
+        bad = self.client.post("/inbox/capture/wa-web", data="nope", content_type="application/json",
+                               headers={"Authorization": "Bearer " + TOKEN})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(self.send({"items": "x"}).status_code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

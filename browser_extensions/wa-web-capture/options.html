@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <title>LE WhatsApp 记录 · 设置</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body class="page">
+  <h1>LE WhatsApp 记录 · 设置</h1>
+  <p class="muted">这个插件只读取 WhatsApp 网页版上已经显示的消息，存进 Luxury Evermore 管理系统。它不会点击、输入或发送任何东西。</p>
+
+  <label>服务器地址
+    <input id="server" type="url" placeholder="https://bagradar.com">
+  </label>
+  <label>设备令牌
+    <input id="token" type="password" autocomplete="off" placeholder="服务器 .env 里 INBOX_CAPTURE_TOKENS 给这台电脑的那一段">
+  </label>
+  <div class="row">
+    <button id="save">保存</button>
+    <button id="test" class="secondary">测试连接</button>
+  </div>
+  <p id="out" class="muted"></p>
+
+  <h2>用法</h2>
+  <ol class="muted">
+    <li>在这个 Chrome 里打开 <b>web.whatsapp.com</b> 并扫码登录，标签页一直开着。</li>
+    <li>客人发来的消息：在左边列表里能看到，点开那个对话时整段都会被记录。</li>
+    <li>两个 WhatsApp 号：各用一个 Chrome 用户（个人资料），每个里面装一次插件。</li>
+    <li>插件图标上显示红色 <b>!</b> 表示没传上去，点图标看原因；数字表示还在排队的条数。</li>
+  </ol>
+  <script src="options.js"></script>
+</body>
+</html>
