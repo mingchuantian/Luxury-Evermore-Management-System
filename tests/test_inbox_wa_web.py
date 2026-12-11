@@ -141,6 +141,46 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(inbox_wa_web.parse_time_label("23:50", seen, -480), datetime(2026, 12, 10, 15, 50))
         self.assertIsNone(inbox_wa_web.parse_time_label("yesterday", seen, -480))
 
+    def test_photo_gets_its_date_from_the_divider(self):
+        old_photo = item("3EB0OLD", text=None, type="image", pre="", time_label="9:15 pm", day_label="10/12/2026")
+        self.send(batch(old_photo))
+        doc = self.colls.messages.find_one({"type": "image"})
+        self.assertEqual(doc["sent_at"], datetime(2026, 12, 10, 13, 15))
+        self.assertEqual(doc["wa_web"]["time_source"], "day_label")
+
+    def test_estimated_time_is_corrected_and_conversation_rebuilt(self):
+        # first seen without any date (a photo far up the chat): estimated as "now"
+        self.send(batch(item("3EB0P1", text=None, type="image", pre="", time_label="")))
+        conv = self.colls.conversations.find_one({})
+        self.assertEqual(conv["last_message_at"], datetime(2026, 12, 11, 14, 30))
+        # seen again with its divider: the real time wins, and the chat list moves back with it
+        self.send(batch(item("3EB0P1", text=None, type="image", pre="", time_label="08:00", day_label="Yesterday"),
+                        item("3EB0T1", text="hello", pre="[9:00 am, 10/12/2026] Alice: ")))
+        doc = self.colls.messages.find_one({"_id": f"wa:6580000000:false_{CUST}_3EB0P1"})
+        self.assertEqual(doc["sent_at"], datetime(2026, 12, 10, 0, 0))
+        conv = self.colls.conversations.find_one({})
+        self.assertEqual((conv["first_message_at"], conv["last_message_at"]),
+                         (datetime(2026, 12, 10, 0, 0), datetime(2026, 12, 10, 1, 0)))
+        self.assertEqual((conv["counts"]["in"], conv["last_message"]["text"]), (2, "hello"))
+        # a later sighting with less information never makes it worse
+        self.send(batch(item("3EB0P1", text=None, type="image", pre="", time_label="")))
+        self.assertEqual(self.colls.messages.find_one({"_id": doc["_id"]})["sent_at"], datetime(2026, 12, 10, 0, 0))
+
+    def test_day_labels(self):
+        seen = datetime(2026, 12, 11, 14, 30)      # Friday 11 Dec, 22:30 in Singapore
+        day = lambda label: inbox_wa_web.parse_day_label(label, seen, -480)
+        from datetime import date
+        self.assertEqual(day("TODAY"), date(2026, 12, 11))
+        self.assertEqual(day("昨天"), date(2026, 12, 10))
+        self.assertEqual(day("Monday"), date(2026, 12, 7))
+        self.assertEqual(day("星期五"), date(2026, 12, 4))          # a weekday name means the past week
+        self.assertEqual(day("10/12/2026"), date(2026, 12, 10))
+        self.assertEqual(day("12/10/2026"), date(2026, 12, 10))      # m/d/y reading is the plausible one
+        self.assertEqual(day("3 December 2026"), date(2026, 12, 3))
+        self.assertEqual(day("December 3"), date(2026, 12, 3))
+        self.assertEqual(day("2026年11月30日"), date(2026, 11, 30))
+        self.assertIsNone(day("Messages are end-to-end encrypted. No one outside of this chat can read them."))
+
     def test_previews_and_heartbeats_are_kept_raw_only(self):
         self.send(batch({"kind": "chat_preview", "chat_title": "Bob", "preview": "you there?", "seen_at": SEEN}))
         self.send(batch())

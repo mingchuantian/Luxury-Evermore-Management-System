@@ -16,3 +16,5 @@ label.check { display: flex; gap: 10px; align-items: flex-start; font-weight: no
 label.check input { width: auto; margin-top: 4px; flex: none; }
 .small { font-size: 12px; }
 label.check.small { margin: 10px 0 0; }
+ul.log { margin: 2px 0 6px; padding-left: 4px; list-style: none; font-size: 12px; }
+ul.log li { padding: 2px 0; }

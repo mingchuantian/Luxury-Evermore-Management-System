@@ -70,6 +70,9 @@ def require_login(app, users_coll, idle_minutes: int = 20):
         # WhatsApp Web capture extension: every request carries a per-computer token checked by the route.
         if path.startswith("/inbox/capture/"):
             return None
+        # 客服工作台: its own 30-day device login (cookie checked by its routes, Admin only).
+        if path == "/inbox" or path.startswith("/inbox/w/"):
+            return None
         # Require session
         if not session.get("user_id"):
             return redirect(url_for("login", next=path))

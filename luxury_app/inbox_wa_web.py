@@ -173,6 +173,96 @@ def parse_time_label(label: str, seen_at: datetime, tz_offset_min: int) -> Optio
     return guess + offset
 
 
+_WEEKDAYS = {
+    "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6,
+    "星期一": 0, "星期二": 1, "星期三": 2, "星期四": 3, "星期五": 4, "星期六": 5, "星期日": 6, "星期天": 6,
+    "周一": 0, "周二": 1, "周三": 2, "周四": 3, "周五": 4, "周六": 5, "周日": 6, "周天": 6,
+}
+_MONTHS = {m: i + 1 for i, m in enumerate(
+    ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+     "november", "december"])}
+_MONTHS.update({m[:3]: i for m, i in list(_MONTHS.items())})
+
+
+def parse_day_label(label: str, seen_at: datetime, tz_offset_min: int):
+    """The chat's date divider ("TODAY", "Yesterday", "Monday", "10/12/2026", "12 December 2026",
+    "2026年12月10日") → a local calendar date, or None."""
+    from datetime import date
+
+    text = re.sub(r"[\u200e\u200f\u202a-\u202e]", "", label or "").strip().lower()
+    if not text or len(text) > 40:
+        return None
+    local_today = (seen_at - timedelta(minutes=int(tz_offset_min or 0))).date()
+    if text in ("today", "今天"):
+        return local_today
+    if text in ("yesterday", "昨天"):
+        return local_today - timedelta(days=1)
+    if text in _WEEKDAYS:
+        back = (local_today.weekday() - _WEEKDAYS[text]) % 7 or 7
+        return local_today - timedelta(days=back)
+    m = re.match(r"^(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", text)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+    m = re.match(r"^(\d{1,4})[/.\-](\d{1,2})[/.\-](\d{1,4})$", text)
+    if m:
+        a, b, c = (int(x) for x in m.groups())
+        candidates = [(a, b, c)] if a > 31 else [(c if c > 99 else 2000 + c, b, a), (c if c > 99 else 2000 + c, a, b)]
+        best = None
+        for y, mo, d in candidates:
+            try:
+                day = date(y, mo, d)
+            except ValueError:
+                continue
+            if day > local_today + timedelta(days=1):
+                continue
+            if best is None or abs((local_today - day).days) < abs((local_today - best).days):
+                best = day
+        return best
+    words = re.findall(r"[a-z]+|\d+", text)
+    month = next((_MONTHS[w] for w in words if w in _MONTHS), None)
+    numbers = [int(w) for w in words if w.isdigit()]
+    if month and numbers:
+        day_num = next((n for n in numbers if n <= 31), None)
+        year = next((n for n in numbers if n > 31), local_today.year)
+        try:
+            day = date(year, month, day_num) if day_num else None
+        except ValueError:
+            return None
+        if day and day > local_today + timedelta(days=1) and year == local_today.year and not any(n > 31 for n in numbers):
+            day = date(year - 1, month, day_num)
+        return day
+    return None
+
+
+def parse_clock(label: str):
+    match = _LABEL.match(re.sub(r"[\u200e\u200f\u202a-\u202e]", "", label or ""))
+    if not match:
+        return None
+    hour, minute, ampm = int(match.group(1)), int(match.group(2)), match.group(3)
+    if ampm:
+        hour = hour % 12 + (12 if ampm.lower().startswith("p") else 0)
+    if hour > 23 or minute > 59:
+        return None
+    return hour, minute
+
+
+def dated_clock(day_label: str, time_label: str, seen_at: datetime, tz_offset_min: int) -> Optional[datetime]:
+    """Date divider + bubble clock → UTC time (for photos / voice notes without the dated header)."""
+    day = parse_day_label(day_label, seen_at, tz_offset_min)
+    clock = parse_clock(time_label)
+    if not day or not clock:
+        return None
+    local = datetime(day.year, day.month, day.day, clock[0], clock[1])
+    return local + timedelta(minutes=int(tz_offset_min or 0))
+
+
+# How sure we are of a message's time, worst to best (a better one replaces a worse one).
+TIME_QUALITY = {"seen": 0, "clock_guess": 1, "day_label": 2, "text": 3}
+
+
 def _clean_text(value: Any) -> Optional[str]:
     if not isinstance(value, str):
         return None
@@ -191,7 +281,10 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
     device = event.get("device") or body.get("device") or "device"
     account_id = own_account(body, device)
     tz_offset = body.get("tz_offset_min") or 0
-    for item in (body.get("items") or [])[:MAX_ITEMS]:
+    touched = set()
+    received = event.get("received_at") or now
+    base_seq = int((received - datetime(1970, 1, 1)).total_seconds() * 1000) * 1000
+    for position, item in enumerate((body.get("items") or [])[:MAX_ITEMS]):
         if not isinstance(item, dict):
             continue
         if item.get("kind") != "message":
@@ -216,21 +309,32 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
         if from_me is None:
             from_me = False
             result["unhandled"].append("direction_guessed")
+        time_source = "text" if exact else None
         if sent_at is None:
-            # Photos without a caption carry no date: keep the time from the first sighting
-            # (a page reload must not move an old photo to "now").
+            # Photos / voice notes without a caption: the chat's date divider + the bubble's clock;
+            # otherwise keep what an earlier sighting knew (a reload must not move an old photo to "now").
+            sent_at = dated_clock(item.get("day_label") or "", item.get("time_label") or "", seen_at, tz_offset)
+            time_source = "day_label" if sent_at else None
             known = colls.messages.find_one(
                 {"_id": inbox.message_key(inbox.CHANNEL_WHATSAPP, account_id, data_id)},
-                {"sent_at": 1})
-            sent_at = (known or {}).get("sent_at") or parse_time_label(item.get("time_label") or "", seen_at,
-                                                                       tz_offset) or seen_at
+                {"sent_at": 1, "wa_web": 1})
+            if known and known.get("sent_at"):
+                known_web = known.get("wa_web") or {}
+                known_source = known_web.get("time_source") or ("text" if known_web.get("date_from_text") else "seen")
+                if TIME_QUALITY.get(known_source, 0) >= TIME_QUALITY.get(time_source or "seen", 0):
+                    sent_at, time_source = known["sent_at"], known_source
+            if sent_at is None:
+                sent_at = parse_time_label(item.get("time_label") or "", seen_at, tz_offset)
+                time_source = "clock_guess" if sent_at else "seen"
+            if sent_at is None:
+                sent_at = seen_at
         customer_id = jid_user(ids["chat_jid"]) if ids["chat_jid"] else customer_from_title(title)
         direction = inbox.DIRECTION_OUT if from_me else inbox.DIRECTION_IN
         msg_type = item.get("type") if item.get("type") in _TYPES else "other"
         text = _clean_text(item.get("text"))
         fields: Dict[str, Any] = {"type": msg_type, "wa_web": {
             "chat_jid": ids["chat_jid"], "participant": ids["participant"], "author": author,
-            "date_from_text": exact, "device": device}}
+            "date_from_text": exact, "time_source": time_source, "device": device}}
         if text is not None:
             fields["text"] = text
         if msg_type not in ("text", "system", "other", "deleted"):
@@ -239,13 +343,16 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
             fields["deleted"] = True
         sender, recipient = (account_id, customer_id) if from_me else (
             jid_user(ids["participant"]) or customer_id, account_id)
-        key, _ = inbox.upsert_message(
+        key, is_new = inbox.upsert_message(
             colls, channel=inbox.CHANNEL_WHATSAPP, account_id=account_id, customer_id=customer_id,
             external_id=data_id, direction=direction,
             origin=inbox.ORIGIN_BUSINESS_APP if from_me else inbox.ORIGIN_CUSTOMER,
             source=SOURCE_WEB_CAPTURE, sender_id=sender, recipient_id=recipient,
             sent_at=sent_at, fields=fields, raw=item, event_id=event["_id"], now=now,
             result=result, replace_content=True)
+        if is_new:
+            # WhatsApp only gives minutes: the order we first saw messages in breaks ties within a minute.
+            colls.messages.update_one({"_id": key}, {"$set": {"capture_seq": base_seq + position}})
         conv = inbox.conversation_key(inbox.CHANNEL_WHATSAPP, account_id, customer_id)
         update: Dict[str, Any] = {}
         if ids["chat_jid"]:
@@ -257,6 +364,33 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
             update["customer.phone"] = "+" + customer_id
         if update:
             colls.conversations.update_one({"_id": conv}, {"$set": update})
+        touched.add(conv)
+    for conv in touched:
+        recompute_conversation(colls, conv)
+
+
+def recompute_conversation(colls: "inbox.Collections", conv: str) -> None:
+    """Rebuild a conversation's times, counts and last-message preview from its messages, so a
+    message whose time was first estimated and later read from the page moves to its real place."""
+    docs = list(colls.messages.find({"conversation_id": conv},
+                                    {"sent_at": 1, "direction": 1, "type": 1, "text": 1})
+                .sort([("sent_at", 1), ("capture_seq", 1)]))
+    if not docs:
+        return
+    inbound = [d["sent_at"] for d in docs if d.get("direction") == inbox.DIRECTION_IN and d.get("sent_at")]
+    outbound = [d["sent_at"] for d in docs if d.get("direction") == inbox.DIRECTION_OUT and d.get("sent_at")]
+    last = docs[-1]
+    fields: Dict[str, Any] = {
+        "first_message_at": docs[0].get("sent_at"), "last_message_at": last.get("sent_at"),
+        "counts.in": len(inbound), "counts.out": len(outbound),
+        "last_message": {"id": last["_id"], "direction": last.get("direction"), "type": last.get("type"),
+                         "text": (last.get("text") or "")[:inbox.PREVIEW_CHARS] or None, "at": last.get("sent_at")},
+    }
+    if inbound:
+        fields["last_inbound_at"] = max(inbound)
+    if outbound:
+        fields["last_outbound_at"] = max(outbound)
+    colls.conversations.update_one({"_id": conv}, {"$set": fields})
 
 
 # ------------------------------------------------------------ device health

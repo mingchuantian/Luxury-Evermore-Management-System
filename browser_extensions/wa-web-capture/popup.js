@@ -36,9 +36,11 @@ function render() {
       html += line("累计记录消息", String(status.total_messages || 0));
       html += line("24 小时内自动打开", `${opened.filter((t) => t > dayAgo).length} 次`);
       if (page.waiting) html += line("等着打开的对话", String(page.waiting));
-      if (status.last_open) {
-        const o = status.last_open;
-        html += line("最近自动打开", o.ok ? `${esc(o.title)} ✓（${ago(o.at)}）` : `<span class="bad">${esc(o.title)}：${esc(o.error || "失败")}</span>`);
+      const REASONS = { read: "手机上看过了", activity: "有新消息", manual: "手动检查", guard: "保护" };
+      if ((status.open_log || []).length) {
+        html += `<div class="kv"><span>最近自动打开</span><b></b></div><ul class="log">` + status.open_log.map((o) =>
+          `<li>${o.ok ? "✓" : "<span class='bad'>✗</span>"} ${esc(o.title)} <span class="muted">· ${REASONS[o.reason] || ""} · ${ago(o.at)}</span>` +
+          (o.ok ? "" : `<br><span class="bad small">${esc(o.error || "失败")}</span>`) + "</li>").join("") + "</ul>";
       }
       if (status.last_reload_at) html += line("最近自动刷新", `${ago(status.last_reload_at)}`);
       if (status.last_reload_reason) html += `<p class="muted small">刷新原因：${esc(status.last_reload_reason)}</p>`;

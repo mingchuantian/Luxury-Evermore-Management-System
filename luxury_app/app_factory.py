@@ -116,6 +116,9 @@ def create_app():
     inbox_colls = inbox_store.Collections.from_db(db)
     inbox_store.ensure_indexes(inbox_colls)
     register_inbox(app, inbox_colls)
+    # 客服工作台 (/inbox): conversations and messages, with its own 30-day device login.
+    from .routes.inbox_desk import register as register_inbox_desk
+    register_inbox_desk(app, inbox_colls, users)
     # WhatsApp Web capture computers: alert (ntfy) when one goes quiet or needs a person.
     try:
         from .inbox_wa_web import start_watchdog as start_wa_capture_watchdog

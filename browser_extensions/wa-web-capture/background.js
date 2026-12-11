@@ -196,7 +196,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       await report(true);
       reply({ ok: true });
     } else if (message.type === "open-result") {
-      await setStatus({ last_open: message.result });
+      const log = [message.result, ...((await getStatus()).open_log || [])].slice(0, 5);
+      await setStatus({ last_open: message.result, open_log: log });
       reply({ ok: true });
     } else if (message.type === "diagnostics") {
       const tabs = await waTabs();

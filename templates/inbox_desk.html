@@ -1,0 +1,612 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>客服工作台 · Luxury Evermore</title>
+  <style>
+    :root {
+      --ink: #1d1d1b; --muted: #7a776f; --faint: #a7a39a; --line: #e7e3db; --paper: #f7f5f0; --panel: #fff;
+      --accent: #1f5f4a; --accent-soft: #e5efe9; --out: #e2f0e7; --in: #ffffff; --bad: #a3261b; --warn: #b07405;
+      --ig: #b4457a; --wa: #1f8a4c;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body { margin: 0; background: var(--paper); color: var(--ink);
+           font: 14px/1.45 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+    button { font: inherit; cursor: pointer; }
+    .app { display: grid; grid-template-rows: auto 1fr; height: 100vh; height: 100dvh; }
+    .top { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+    .brand { font-weight: 600; letter-spacing: .02em; }
+    .brand small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+    .spacer { flex: 1; }
+    .ghost { background: none; border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; color: var(--ink); }
+    .ghost:hover { border-color: var(--faint); }
+    .who { color: var(--muted); font-size: 13px; }
+
+    .main { display: grid; grid-template-columns: 340px 1fr; min-height: 0; }
+    .list { border-right: 1px solid var(--line); background: var(--panel); display: grid; grid-template-rows: auto auto 1fr; min-height: 0; }
+    .search { padding: 12px 12px 6px; }
+    .search input { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; font: inherit; background: var(--paper); }
+    .tabs { display: flex; gap: 6px; padding: 4px 12px 10px; }
+    .tabs button { border: 1px solid var(--line); background: none; border-radius: 999px; padding: 3px 12px; color: var(--muted); }
+    .tabs button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+    .convs { overflow-y: auto; min-height: 0; }
+    .conv { display: grid; grid-template-columns: 40px 1fr auto; gap: 10px; align-items: center; width: 100%; text-align: left;
+            padding: 10px 12px; border: 0; border-top: 1px solid #f1eee8; background: none; color: inherit; }
+    .conv:hover { background: #faf9f6; }
+    .conv.on { background: var(--accent-soft); }
+    .avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 600; color: #fff; position: relative; overflow: hidden; }
+    .avatar img { width: 100%; height: 100%; object-fit: cover; }
+    .avatar .ch { position: absolute; right: -2px; bottom: -2px; width: 16px; height: 16px; border-radius: 50%; border: 2px solid #fff; font-size: 8px; display: grid; place-items: center; }
+    .ch.instagram { background: var(--ig); } .ch.whatsapp { background: var(--wa); } .ch.messenger { background: #3a6ad4; }
+    .cname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cprev { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cprev .us { color: var(--faint); }
+    .cmeta { text-align: right; font-size: 12px; color: var(--faint); align-self: start; padding-top: 2px; }
+    .waiting { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); margin-top: 6px; }
+    .more { margin: 10px auto 16px; display: block; }
+    .empty { color: var(--muted); padding: 24px 16px; text-align: center; }
+
+    .chat { display: grid; grid-template-rows: auto 1fr auto; min-height: 0; background: var(--paper); }
+    .chead { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); min-height: 58px; }
+    .chead .title { font-weight: 600; font-size: 15px; }
+    .chead .sub { color: var(--muted); font-size: 12px; }
+    .back { display: none; }
+    .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; color: #fff; }
+    .badge.instagram { background: var(--ig); } .badge.whatsapp { background: var(--wa); }
+    .msgs { overflow-y: auto; padding: 14px 18px 24px; min-height: 0; }
+    .day { text-align: center; margin: 16px 0 10px; }
+    .day span { font-size: 12px; color: var(--muted); background: #ebe7df; border-radius: 999px; padding: 2px 10px; }
+    .row { display: flex; margin: 3px 0; }
+    .row.out { justify-content: flex-end; }
+    .bubble { max-width: min(560px, 78%); padding: 7px 10px 5px; border-radius: 12px; background: var(--in); border: 1px solid #ece8e0;
+              white-space: pre-wrap; word-wrap: break-word; overflow-wrap: anywhere; }
+    .row.out .bubble { background: var(--out); border-color: #d3e6da; }
+    .bubble .t { display: block; text-align: right; font-size: 11px; color: var(--faint); margin-top: 2px; }
+    .bubble .media { color: var(--muted); font-style: italic; }
+    .bubble.deleted { color: var(--faint); font-style: italic; }
+    .tag { font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
+    .loadolder { display: block; margin: 0 auto 10px; }
+    .placeholder { display: grid; place-items: center; height: 100%; color: var(--muted); text-align: center; padding: 24px; }
+    .placeholder b { display: block; color: var(--ink); font-size: 16px; margin-bottom: 4px; }
+    .compose { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
+    .compose[hidden] { display: none; }
+    .result { border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin-bottom: 10px; background: #fbfaf7; }
+    .heard { font-size: 12px; color: var(--muted); margin-bottom: 6px; white-space: pre-wrap; }
+    .heard b { color: var(--ink); font-weight: 500; }
+    #draft { width: 100%; min-height: 64px; max-height: 40vh; resize: vertical; border: 1px solid var(--line); border-radius: 10px;
+             padding: 9px 10px; font: inherit; background: #fff; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
+    .primary { background: var(--accent); color: #fff; border: 0; border-radius: 10px; padding: 8px 18px; font-weight: 600; }
+    .primary:disabled, .ghost:disabled, .mic:disabled { opacity: .5; cursor: default; }
+    .hint { font-size: 12px; color: var(--faint); }
+    .bar { display: flex; gap: 8px; align-items: stretch; }
+    .mode { width: 42px; flex: none; border: 1px solid var(--line); background: none; border-radius: 10px; font-size: 17px; }
+    .mic { flex: 1; border: 0; border-radius: 10px; padding: 12px; background: var(--accent); color: #fff; font-weight: 600; font-size: 15px;
+           display: flex; align-items: center; justify-content: center; gap: 8px; user-select: none; -webkit-user-select: none; }
+    .mic.rec { background: #b3261e; animation: pulse 1.2s ease-in-out infinite; }
+    @keyframes pulse { 50% { box-shadow: 0 0 0 6px rgba(179, 38, 30, .15); } }
+    .textpane { flex: 1; display: flex; gap: 8px; }
+    .textpane[hidden], .voicepane[hidden] { display: none; }
+    .voicepane { flex: 1; display: flex; gap: 8px; }
+    #instr { flex: 1; resize: none; min-height: 44px; max-height: 120px; border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: inherit; }
+    .busy { font-size: 13px; color: var(--muted); padding: 2px 2px 8px; display: flex; align-items: center; gap: 8px; }
+    .busy[hidden] { display: none; }
+    .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    dialog { border: 1px solid var(--line); border-radius: 14px; padding: 18px; width: min(460px, calc(100vw - 32px)); }
+    dialog::backdrop { background: rgba(0, 0, 0, .25); }
+    .dev { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid #f1eee8; font-size: 13px; }
+    .dev .ua { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .status { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 6px 12px; border-radius: 8px; font-size: 13px; display: none; }
+
+    @media (max-width: 760px) {
+      .main { grid-template-columns: 1fr; }
+      .chat { display: none; }
+      .app.reading .list { display: none; }
+      .app.reading .chat { display: grid; }
+      .back { display: inline-block; }
+      .who { display: none; }
+    }
+  </style>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="top">
+    <div class="brand">客服工作台<small>Luxury Evermore</small></div>
+    <div class="spacer"></div>
+    <span class="who">{{ username }}</span>
+    <button class="ghost" id="devicesBtn" type="button">设备</button>
+    <form method="post" action="/inbox/w/logout" style="margin:0">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <button class="ghost" type="submit">退出</button>
+    </form>
+  </header>
+
+  <div class="main">
+    <aside class="list">
+      <div class="search"><input id="q" type="search" placeholder="搜名字、号码或最后一句话" autocomplete="off"></div>
+      <div class="tabs" id="tabs">
+        <button type="button" data-ch="" class="on">全部</button>
+        <button type="button" data-ch="whatsapp">WhatsApp</button>
+        <button type="button" data-ch="instagram">Instagram</button>
+      </div>
+      <div class="convs" id="convs"><div class="empty">加载中…</div></div>
+    </aside>
+
+    <section class="chat" id="chat">
+      <div class="chead" id="chead">
+        <button class="ghost back" id="back" type="button">‹ 返回</button>
+        <div><div class="title" id="ctitle"></div><div class="sub" id="csub"></div></div>
+      </div>
+      <div class="msgs" id="msgs">
+        <div class="placeholder"><div><b>选一个客人</b>左边是按最新消息排序的对话</div></div>
+      </div>
+      <div class="compose" id="compose" hidden>
+        <div class="result" id="result" hidden>
+          <div class="heard" id="heard"></div>
+          <textarea id="draft" rows="3" spellcheck="false"></textarea>
+          <div class="actions">
+            <button class="primary" id="copyBtn" type="button">复制</button>
+            <button class="ghost" id="againBtn" type="button">换个说法</button>
+            <button class="ghost" id="clearBtn" type="button">清空</button>
+            <span class="hint" id="resultHint">再说一句（或打字）会在这一版上修改</span>
+          </div>
+        </div>
+        <div class="busy" id="busy" hidden><span class="spin"></span><span id="busyText"></span></div>
+        <div class="bar">
+          <button class="mode" id="modeBtn" type="button" title="切换语音 / 文字">⌨</button>
+          <div class="voicepane" id="voicePane">
+            <button class="mic" id="micBtn" type="button">🎙 按一下，说想回什么</button>
+            <button class="ghost" id="cancelRec" type="button" hidden>取消</button>
+          </div>
+          <div class="textpane" id="textPane" hidden>
+            <textarea id="instr" rows="1" placeholder="想回什么？比如：告诉她周六下午三点可以来看，定金 [金额]"></textarea>
+            <button class="primary" id="sendBtn" type="button">生成</button>
+          </div>
+          <button class="ghost" id="autoBtn" type="button" title="不给指示，让 AI 按对话写">直接生成</button>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<dialog id="devices">
+  <h3 style="margin:0 0 6px">记住登录的设备</h3>
+  <p class="who" style="margin:0 0 10px">每台设备 30 天内没用过会自动失效。</p>
+  <div id="devlist"></div>
+  <div style="display:flex; gap:8px; margin-top:14px; justify-content:flex-end">
+    <button class="ghost" id="revokeOthers" type="button">退出其他所有设备</button>
+    <button class="ghost" id="closeDevices" type="button">关闭</button>
+  </div>
+</dialog>
+<div class="status" id="status"></div>
+
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const csrf = document.querySelector('meta[name="csrf-token"]').content;
+  const state = { channel: "", q: "", open: null, convs: [], next: null, msgs: new Map(), more: false, lastSig: "" };
+  const TYPE_LABEL = { image: "图片", video: "视频", audio: "语音", voice: "语音", file: "文件", sticker: "贴图",
+                       location: "位置", contact: "名片", poll: "投票", share: "分享", story_mention: "快拍提及",
+                       story_reply: "回复了快拍", other: "消息" };
+  const PALETTE = ["#6b5b95", "#88a097", "#b07d62", "#5b7c99", "#9a6b84", "#7d8f5b", "#a3835b", "#5e8a8a"];
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = text;
+    return n;
+  }
+  function toast(text) {
+    const s = $("status"); s.textContent = text; s.style.display = "block";
+    clearTimeout(toast.t); toast.t = setTimeout(() => { s.style.display = "none"; }, 2500);
+  }
+  async function api(url, options) {
+    const res = await fetch(url, { credentials: "same-origin", headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" }, ...(options || {}) });
+    if (res.status === 401) { location.href = "/inbox/w/login"; throw new Error("login"); }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) throw new Error(data.message || ("出错了 " + res.status));
+    return data;
+  }
+
+  const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  function shortTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso), now = new Date();
+    if (sameDay(d, now)) return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+    const y = new Date(now); y.setDate(now.getDate() - 1);
+    if (sameDay(d, y)) return "昨天";
+    if (now - d < 6 * 864e5) return ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][d.getDay()];
+    return `${d.getMonth() + 1}/${d.getDate()}` + (d.getFullYear() !== now.getFullYear() ? `/${String(d.getFullYear()).slice(2)}` : "");
+  }
+  function dayLabel(d) {
+    const now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
+    if (sameDay(d, now)) return "今天";
+    if (sameDay(d, y)) return "昨天";
+    return d.toLocaleDateString("zh-CN", { year: d.getFullYear() !== now.getFullYear() ? "numeric" : undefined, month: "long", day: "numeric", weekday: "short" });
+  }
+  function clock(iso) {
+    return iso ? new Date(iso).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+  }
+  function preview(last) {
+    if (!last) return "";
+    if (last.text) return last.text;
+    return "[" + (TYPE_LABEL[last.type] || "消息") + "]";
+  }
+  function avatar(c) {
+    const a = el("div", "avatar");
+    const name = (c.name || "?").replace(/^[@+\s]+/, "");
+    let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+    a.style.background = PALETTE[h % PALETTE.length];
+    if (c.picture) { const img = el("img"); img.src = c.picture; img.alt = ""; img.referrerPolicy = "no-referrer"; img.onerror = () => img.remove(); a.append(img); }
+    else a.textContent = Array.from(name)[0] || "?";
+    const ch = el("span", "ch " + (c.channel || "")); a.append(ch);
+    return a;
+  }
+
+  // ------------------------------------------------------------ conversation list
+  function renderConvs() {
+    const box = $("convs");
+    box.replaceChildren();
+    if (!state.convs.length) { box.append(el("div", "empty", state.q ? "没有找到" : "还没有消息")); return; }
+    for (const c of state.convs) {
+      const b = el("button", "conv" + (state.open && state.open.id === c.id ? " on" : ""));
+      b.type = "button";
+      b.addEventListener("click", () => openConv(c));
+      const mid = el("div");
+      mid.style.minWidth = "0";
+      mid.append(el("div", "cname", c.name));
+      const p = el("div", "cprev");
+      if (c.last && c.last.direction === "out") p.append(el("span", "us", "我们："));
+      p.append(document.createTextNode(preview(c.last)));
+      mid.append(p);
+      const meta = el("div", "cmeta");
+      meta.append(el("div", "", shortTime(c.last_message_at)));
+      if (c.last && c.last.direction === "in") { const w = el("span", "waiting"); w.title = "最后一条是客人发的"; meta.append(w); }
+      b.append(avatar(c), mid, meta);
+      box.append(b);
+    }
+    if (state.next) {
+      const more = el("button", "ghost more", "加载更早的对话");
+      more.type = "button";
+      more.addEventListener("click", () => loadConvs(true));
+      box.append(more);
+    }
+  }
+
+  async function loadConvs(append) {
+    const params = new URLSearchParams({ q: state.q, channel: state.channel });
+    if (append && state.next) params.set("before", state.next);
+    const data = await api("/inbox/w/api/conversations?" + params);
+    state.convs = append ? state.convs.concat(data.conversations) : data.conversations;
+    state.next = data.next_before;
+    renderConvs();
+  }
+
+  // ------------------------------------------------------------ chat
+  function bubble(m) {
+    const row = el("div", "row " + (m.direction === "out" ? "out" : "in"));
+    const b = el("div", "bubble" + (m.deleted ? " deleted" : ""));
+    if (m.deleted) b.append(document.createTextNode("（这条消息已被删除）"));
+    else {
+      const kinds = (m.attachments || []).map((a) => TYPE_LABEL[a.type] || "附件");
+      if (kinds.length || (!m.text && m.type !== "text")) b.append(el("div", "media", "[" + (kinds.join("、") || TYPE_LABEL[m.type] || "消息") + "]"));
+      if (m.text) b.append(document.createTextNode(m.text));
+    }
+    const t = el("span", "t");
+    if (m.direction === "out" && m.origin === "system") t.append(el("span", "tag", "系统"));
+    t.append(document.createTextNode((m.estimated ? "约 " : "") + clock(m.sent_at)));
+    if (m.estimated) t.title = "这条消息没有带日期，时间是估算的";
+    b.append(t);
+    row.append(b);
+    return row;
+  }
+
+  function renderMsgs(keepScroll) {
+    const box = $("msgs");
+    const fromBottom = box.scrollHeight - box.scrollTop;
+    const nearBottom = fromBottom - box.clientHeight < 80;
+    box.replaceChildren();
+    if (state.more) {
+      const older = el("button", "ghost loadolder", "加载更早的消息");
+      older.type = "button";
+      older.addEventListener("click", loadOlder);
+      box.append(older);
+    }
+    const list = Array.from(state.msgs.values());
+    if (!list.length) box.append(el("div", "empty", "这个对话还没有消息"));
+    let lastDay = null;
+    for (const m of list) {
+      const d = m.sent_at ? new Date(m.sent_at) : null;
+      if (d && (!lastDay || !sameDay(d, lastDay))) {
+        const sep = el("div", "day"); sep.append(el("span", "", dayLabel(d))); box.append(sep);
+        lastDay = d;
+      }
+      box.append(bubble(m));
+    }
+    if (keepScroll === "older") box.scrollTop = box.scrollHeight - fromBottom;
+    else if (keepScroll !== "stay" || nearBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  function setMessages(list, prepend) {
+    const merged = new Map();
+    const add = (m) => merged.set(m.id, m);
+    if (prepend) { list.forEach(add); state.msgs.forEach(add); }
+    else { state.msgs.forEach(add); list.forEach(add); }
+    const sorted = Array.from(merged.values()).sort((a, b) => (a.sent_at || "").localeCompare(b.sent_at || ""));
+    state.msgs = new Map(sorted.map((m) => [m.id, m]));
+  }
+
+  async function openConv(c) {
+    state.open = c;
+    state.msgs = new Map();
+    state.lastSig = "";
+    state.more = false;
+    $("app").classList.add("reading");
+    $("ctitle").textContent = c.name;
+    const sub = $("csub"); sub.replaceChildren();
+    const badge = el("span", "badge " + c.channel, c.channel === "whatsapp" ? "WhatsApp" : c.channel === "instagram" ? "Instagram" : c.channel);
+    sub.append(badge);
+    if (c.sub) sub.append(document.createTextNode("  " + c.sub));
+    $("msgs").replaceChildren(el("div", "empty", "加载中…"));
+    $("compose").hidden = false;
+    resetDraft();
+    renderConvs();
+    try {
+      const data = await api(`/inbox/w/api/conversations/${encodeURIComponent(c.id)}/messages`);
+      if (state.open !== c) return;
+      setMessages(data.messages, false);
+      state.more = data.more;
+      renderMsgs("bottom");
+      updateMic();
+    } catch (e) { if (e.message !== "login") toast(e.message); }
+  }
+
+  async function loadOlder() {
+    const first = state.msgs.values().next().value;
+    if (!state.open || !first) return;
+    const data = await api(`/inbox/w/api/conversations/${encodeURIComponent(state.open.id)}/messages?before=${encodeURIComponent(first.sent_at)}`);
+    setMessages(data.messages, true);
+    state.more = data.more;
+    renderMsgs("older");
+  }
+
+  async function refreshOpen() {
+    if (!state.open) return;
+    const data = await api(`/inbox/w/api/conversations/${encodeURIComponent(state.open.id)}/messages`);
+    const sig = data.messages.map((m) => m.id + m.sent_at + (m.text || "")).join("|");
+    if (sig === state.lastSig) return;
+    state.lastSig = sig;
+    setMessages(data.messages, false);
+    renderMsgs("stay");
+  }
+
+  // ------------------------------------------------------------ AI reply
+  const ai = { run: null, lastInstruction: "", busy: false, rec: null, chunks: [], recTimer: null, recStart: 0, cancelled: false };
+  const MODE_KEY = "le-desk-input";
+  let mode = "voice";
+  try { mode = localStorage.getItem(MODE_KEY) || "voice"; } catch (e) { /* private mode */ }
+
+  function setMode(next) {
+    mode = next;
+    try { localStorage.setItem(MODE_KEY, mode); } catch (e) { /* ignore */ }
+    $("voicePane").hidden = mode !== "voice";
+    $("textPane").hidden = mode !== "text";
+    $("modeBtn").textContent = mode === "voice" ? "⌨" : "🎙";
+    $("modeBtn").title = mode === "voice" ? "改用打字" : "改用语音";
+    if (mode === "text") $("instr").focus();
+  }
+
+  function setBusy(text) {
+    ai.busy = !!text;
+    $("busy").hidden = !text;
+    $("busyText").textContent = text || "";
+    for (const id of ["micBtn", "sendBtn", "autoBtn", "againBtn", "copyBtn"]) $(id).disabled = !!text;
+  }
+
+  function resetDraft() {
+    ai.run = null;
+    ai.lastInstruction = "";
+    $("result").hidden = true;
+    $("draft").value = "";
+    $("heard").replaceChildren();
+    if (ai.rec) stopRecording(true);
+    setBusy("");
+    updateMic();
+  }
+
+  function showDraft(data) {
+    ai.run = data.id;
+    $("result").hidden = false;
+    const heard = $("heard");
+    heard.replaceChildren();
+    if (data.instruction) {
+      heard.append(document.createTextNode(data.source === "voice" ? "你说：" : "指示："));
+      heard.append(el("b", "", data.instruction));
+    } else heard.textContent = "没有指示，按对话写的";
+    $("draft").value = data.draft;
+    $("draft").style.height = "auto";
+    $("draft").style.height = Math.min($("draft").scrollHeight + 2, window.innerHeight * 0.4) + "px";
+    updateMic();
+  }
+
+  // instruction: text, or a recorded Blob; refine = build on the draft that is showing
+  async function requestDraft({ text = "", audio = null, refine = true } = {}) {
+    if (!state.open || ai.busy) return;
+    const conv = state.open;
+    const previous = refine && !$("result").hidden ? $("draft").value : "";
+    setBusy(audio ? "正在听写…" : "正在写回复…");
+    try {
+      let body;
+      const headers = { "X-CSRF-Token": csrf };
+      if (audio) {
+        body = new FormData();
+        const ext = (audio.type.includes("mp4") ? "m4a" : audio.type.includes("ogg") ? "ogg" : "webm");
+        body.append("audio", audio, "voice." + ext);
+        body.append("previous_draft", previous);
+        setTimeout(() => { if (ai.busy) $("busyText").textContent = "正在写回复…"; }, 1800);
+      } else {
+        headers["Content-Type"] = "application/json";
+        body = JSON.stringify({ instruction: text, previous_draft: previous });
+      }
+      const res = await fetch(`/inbox/w/api/conversations/${encodeURIComponent(conv.id)}/draft`,
+                              { method: "POST", credentials: "same-origin", headers, body });
+      if (res.status === 401) { location.href = "/inbox/w/login"; return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.message || "生成失败");
+      if (state.open !== conv) return;
+      ai.lastInstruction = data.instruction || "";
+      showDraft(data);
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function pickMime() {
+    if (!window.MediaRecorder) return null;
+    for (const m of ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"]) {
+      if (MediaRecorder.isTypeSupported(m)) return m;
+    }
+    return "";
+  }
+
+  async function startRecording() {
+    const mime = pickMime();
+    if (mime === null || !navigator.mediaDevices) { toast("这个浏览器不能录音，请改用打字"); setMode("text"); return; }
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (e) { toast("没有麦克风权限：请在浏览器里允许使用麦克风"); return; }
+    ai.chunks = [];
+    ai.cancelled = false;
+    ai.rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    ai.rec.ondataavailable = (e) => { if (e.data && e.data.size) ai.chunks.push(e.data); };
+    ai.rec.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(ai.chunks, { type: ai.rec.mimeType || mime || "audio/webm" });
+      const cancelled = ai.cancelled;
+      ai.rec = null;
+      updateMic();
+      if (!cancelled && blob.size > 1200) requestDraft({ audio: blob });
+      else if (!cancelled) toast("太短了，没录到");
+    };
+    ai.rec.start();
+    ai.recStart = Date.now();
+    ai.recTimer = setInterval(() => {
+      updateMic();
+      if (Date.now() - ai.recStart > 120000) stopRecording(false);
+    }, 250);
+    updateMic();
+  }
+
+  function stopRecording(cancel) {
+    clearInterval(ai.recTimer);
+    if (!ai.rec) return;
+    ai.cancelled = !!cancel;
+    if (ai.rec.state !== "inactive") ai.rec.stop();
+  }
+
+  function updateMic() {
+    const b = $("micBtn");
+    const recording = !!ai.rec;
+    b.classList.toggle("rec", recording);
+    $("cancelRec").hidden = !recording;
+    if (recording) {
+      const sec = Math.floor((Date.now() - ai.recStart) / 1000);
+      b.textContent = `● ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}  说完按一下`;
+    } else {
+      b.textContent = $("result").hidden ? "🎙 按一下，说想回什么" : "🎙 按一下，说怎么改";
+    }
+  }
+
+  async function copyDraft() {
+    const text = $("draft").value;
+    if (!text.trim()) return;
+    try { await navigator.clipboard.writeText(text); }
+    catch (e) { $("draft").select(); document.execCommand("copy"); }
+    toast("已复制，去 WhatsApp / Instagram 粘贴发送");
+    if (ai.run) api(`/inbox/w/api/drafts/${ai.run}/copied`, { method: "POST", body: JSON.stringify({ text }) }).catch(() => {});
+  }
+
+  $("modeBtn").addEventListener("click", () => setMode(mode === "voice" ? "text" : "voice"));
+  $("micBtn").addEventListener("click", () => { if (ai.rec) stopRecording(false); else startRecording(); });
+  $("cancelRec").addEventListener("click", () => stopRecording(true));
+  $("sendBtn").addEventListener("click", () => {
+    const text = $("instr").value.trim();
+    requestDraft({ text });
+    $("instr").value = "";
+  });
+  $("instr").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("sendBtn").click(); }
+  });
+  $("autoBtn").addEventListener("click", () => requestDraft({ text: "", refine: false }));
+  $("againBtn").addEventListener("click", () => requestDraft({ text: (ai.lastInstruction ? ai.lastInstruction + "\n" : "") + "换一种说法，意思不变", refine: true }));
+  $("clearBtn").addEventListener("click", () => { resetDraft(); updateMic(); });
+  $("copyBtn").addEventListener("click", copyDraft);
+  setMode(mode);
+
+  // ------------------------------------------------------------ devices
+  async function showDevices() {
+    const box = $("devlist");
+    box.replaceChildren(el("div", "who", "加载中…"));
+    $("devices").showModal();
+    const data = await api("/inbox/w/devices");
+    box.replaceChildren();
+    for (const d of data.devices) {
+      const row = el("div", "dev");
+      const ua = el("div", "ua", (d.current ? "这台设备 · " : "") + describeUA(d.user_agent));
+      ua.title = d.user_agent;
+      row.append(ua, el("span", "who", "最近 " + shortTime(d.last_used_at)));
+      if (!d.current) {
+        const b = el("button", "ghost", "退出"); b.type = "button";
+        b.addEventListener("click", async () => { await api("/inbox/w/devices/revoke", { method: "POST", body: JSON.stringify({ id: d.id }) }); showDevices(); });
+        row.append(b);
+      }
+      box.append(row);
+    }
+  }
+  function describeUA(ua) {
+    ua = ua || "";
+    const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : "其它设备";
+    const br = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : /Firefox\//.test(ua) ? "Firefox" : "";
+    return `${os}${br ? " · " + br : ""}`;
+  }
+
+  // ------------------------------------------------------------ wiring
+  $("tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    state.channel = b.dataset.ch;
+    $("tabs").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    loadConvs(false).catch((err) => toast(err.message));
+  });
+  let qTimer = null;
+  $("q").addEventListener("input", (e) => {
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => { state.q = e.target.value.trim(); loadConvs(false).catch((err) => toast(err.message)); }, 300);
+  });
+  $("back").addEventListener("click", () => { $("app").classList.remove("reading"); });
+  $("devicesBtn").addEventListener("click", () => showDevices().catch((err) => toast(err.message)));
+  $("closeDevices").addEventListener("click", () => $("devices").close());
+  $("revokeOthers").addEventListener("click", async () => {
+    const data = await api("/inbox/w/devices/revoke", { method: "POST", body: JSON.stringify({ others: true }) });
+    toast(`已退出 ${data.revoked} 台其它设备`);
+    showDevices();
+  });
+
+  loadConvs(false).catch((err) => { if (err.message !== "login") $("convs").replaceChildren(el("div", "empty", err.message)); });
+  setInterval(() => {
+    if (document.hidden) return;
+    if (!state.next) loadConvs(false).catch(() => {});
+    refreshOpen().catch(() => {});
+  }, 10000);
+})();
+</script>
+</body>
+</html>

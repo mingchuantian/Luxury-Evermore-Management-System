@@ -22,7 +22,7 @@
   const sentMessages = new Map();   // data-id -> fingerprint of what we last sent
   const rowSignature = new Map();   // chat title -> fingerprint of its row in the list (for previews)
   const rowState = new Map();       // chat title -> {key, unread} last time we looked
-  const handledLines = new Map();   // chat title -> preview text already recorded
+  const handledStamp = new Map();   // chat title -> row timestamp already recorded
   let listBaselined = false;
   let buffer = [];
   let scanTimer = null;
@@ -161,11 +161,46 @@
   }
 
   // ------------------------------------------------------------- open chat
+  // Date dividers in a chat ("TODAY", "Yesterday", "Monday", "10/12/2026"…). Other one-line notes
+  // ("1 unread message", "Messages are end-to-end encrypted…") are not dates.
+  const DAY_WORDS = /^(today|yesterday|今天|昨天|monday|tuesday|wednesday|thursday|friday|saturday|sunday|星期[一二三四五六日天]|周[一二三四五六日天])$/i;
+  function looksLikeDay(text) {
+    if (!text || text.length > 40 || text.includes("\n")) return false;
+    if (DAY_WORDS.test(text)) return true;
+    if (/^\d{1,4}[/.\-]\d{1,2}[/.\-]\d{1,4}$/.test(text)) return true;
+    if (/^\d{4}\s*年/.test(text)) return true;
+    return /(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s/i.test(text + " ") && /\d/.test(text) && text.split(/\s+/).length <= 4;
+  }
+
+  // For each drawn message, the nearest date divider above it (WhatsApp draws only part of a long chat).
+  function dayLabels(main) {
+    const days = new Map();
+    let current = "";
+    main.querySelectorAll("[role='row']").forEach((row) => {
+      const message = row.matches("[data-id]") ? row : row.querySelector("[data-id]");
+      if (message) {
+        days.set(message, current);
+        return;
+      }
+      const text = (row.innerText || "").trim();
+      if (looksLikeDay(text)) current = text;
+    });
+    return days;
+  }
+
+  function clockIn(el) {
+    const meta = el.querySelector("[data-testid='msg-meta']");
+    const text = meta ? meta.innerText || meta.textContent || "" : "";
+    const m = /\d{1,2}[:.]\d{2}(?:\s?[ap]\.?\s?m\.?)?/i.exec(text);
+    return m ? m[0] : "";
+  }
+
   function scanMessages() {
     const main = document.querySelector("#main");
     if (!main) return;
     const title = chatTitle();
     const seenAt = new Date().toISOString();
+    const days = dayLabels(main);
     let previous = null;
     main.querySelectorAll("[data-id]").forEach((el) => {
       const dataId = el.getAttribute("data-id") || "";
@@ -183,14 +218,14 @@
       const type = guessType(el, text, icons);
       const fromMe = directionOf(icons, pre, title, previous);
       previous = fromMe;
-      const meta = el.querySelector("[data-testid='msg-meta'] span, div[role='button'] span[dir='auto']");
-      const timeLabel = meta ? (meta.textContent || "").trim().slice(0, 20) : "";
-      const fingerprint = `${type}|${text}|${fromMe}`;
+      const timeLabel = clockIn(el);
+      const dayLabel = days.get(el) || "";
+      const fingerprint = `${type}|${text}|${fromMe}|${dayLabel}`;
       if (sentMessages.get(dataId) === fingerprint) return;
       sentMessages.set(dataId, fingerprint);
       buffer.push({
         kind: "message", data_id: dataId, chat_title: title, from_me: fromMe, pre, text: text || null, type,
-        icons, time_label: timeLabel, seen_at: seenAt,
+        icons, time_label: timeLabel, day_label: dayLabel, seen_at: seenAt,
       });
     });
   }
@@ -209,18 +244,27 @@
     const title = ((titled && titled.getAttribute("title")) || lines[0] || "").trim();
     const unreadEl = row.querySelector("[aria-label*='unread' i], [aria-label*='未读']");
     const unread = unreadEl ? parseInt(unreadEl.textContent, 10) || 1 : 0;
-    return { title, lines, unread };
-  }
-
-  // The row's text without the unread counter.
-  function previewKey(info) {
-    return info.lines.filter((l) => !/^\d{1,4}$/.test(l)).join("|");
+    const stamp = row.querySelector("[data-testid='chat-list-timestamp']");
+    const ts = ((stamp && stamp.innerText) || "").trim();
+    return { title, lines, unread, ts };
   }
 
   const norm = (t) => (t || "").replace(/[\u200e\u200f\u202a-\u202e]/g, "").replace(/\s+/g, " ").trim();
 
-  function enqueue(title) {
+  const isClock = (t) => /^\d{1,2}[:.]\d{2}/.test(t || "");
+  const ACTIVITY_COOLDOWN_MS = 5 * 60 * 1000;   // the same chat is not reopened for "activity" within 5 minutes
+  const BURST_WINDOW_MS = 10 * 60 * 1000;
+  const BURST_MAX = 15;                         // more opens than this in 10 minutes = something is wrong
+  const BURST_PAUSE_MS = 15 * 60 * 1000;
+  const reasons = new Map();                    // queued title -> "read" | "activity" | "manual"
+  const lastOpenedAt = new Map();
+  let openTimes = [];
+  let pausedUntil = 0;
+
+  function enqueue(title, reason) {
+    if (reason === "activity" && Date.now() - (lastOpenedAt.get(title) || 0) < ACTIVITY_COOLDOWN_MS) return;
     if (!queue.includes(title)) queue.push(title);
+    if (reason === "read" || !reasons.has(title)) reasons.set(title, reason);
   }
 
   // When to open a chat: only after its unread mark is gone (read on the phone, so the phone
@@ -242,19 +286,24 @@
                         position: index, seen_at: seenAt });
         }
       }
-      const key = previewKey(info);
       const prev = rowState.get(info.title);
-      rowState.set(info.title, { key, unread: info.unread });
+      rowState.set(info.title, { ts: info.ts, unread: info.unread });
       if (!prev) {                                   // first sight (start-up, or scrolled into view)
-        if (!info.unread) handledLines.set(info.title, key);
+        if (!info.unread) handledStamp.set(info.title, info.ts);
         return;
       }
       if (squash(info.title) === open) {             // open right now: recorded live
-        handledLines.set(info.title, key);
+        handledStamp.set(info.title, info.ts);
         return;
       }
       if (info.unread > 0) return;                   // not read on the phone yet: leave it alone
-      if (handledLines.get(info.title) !== key) enqueue(info.title);
+      if (prev.unread > 0) {
+        enqueue(info.title, "read");                 // the customer's messages were just read on the phone
+      } else if (isClock(info.ts) && handledStamp.get(info.title) !== info.ts) {
+        // A new message time on the row (e.g. we replied from the phone). "Typing…", ticks turning
+        // blue, or "23:58" turning into "Yesterday" at midnight are not new messages.
+        enqueue(info.title, "activity");
+      }
     });
     listBaselined = true;
   }
@@ -264,67 +313,65 @@
     return chatRows().find((row) => rowInfo(row).title === title) || null;
   }
 
-  function fire(target, method) {
-    if (method === "click") {          // what WhatsApp Web responds to (checked on the real page, Dec 2026)
-      target.click();
-      return;
-    }
-    const rect = target.getBoundingClientRect();
-    const at = { bubbles: true, cancelable: true, composed: true, view: window,
-                 clientX: rect.left + Math.min(rect.width / 2, 120), clientY: rect.top + rect.height / 2 };
-    if (method === "enter") {
-      if (typeof target.focus === "function") target.focus();
-      for (const type of ["keydown", "keypress", "keyup"]) {
-        target.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, key: "Enter", code: "Enter",
-                                                       keyCode: 13, which: 13 }));
-      }
-      return;
-    }
-    for (const type of ["pointerover", "mouseover", "pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
-      const Ctor = type.startsWith("pointer") ? PointerEvent : MouseEvent;
-      target.dispatchEvent(new Ctor(type, { ...at, button: 0, buttons: type.endsWith("down") ? 1 : 0,
-                                            pointerType: "mouse", isPrimary: true }));
-    }
+  // Ask main.js (inside the page) to press the element: press → release → click, the way that
+  // opens a chat on the real page (Dec 2026).
+  let clickSeq = 0;
+  function pagePress(target) {
+    return new Promise((resolve) => {
+      const id = `t${Date.now()}_${++clickSeq}`;
+      target.setAttribute("data-le-target", id);
+      const done = (ok) => {
+        window.removeEventListener("message", onMessage);
+        target.removeAttribute("data-le-target");
+        resolve(ok);
+      };
+      const onMessage = (event) => {
+        if (event.source === window && event.data && event.data.__le === "pressed" && event.data.id === id) done(event.data.ok);
+      };
+      window.addEventListener("message", onMessage);
+      window.postMessage({ __le: "press", id }, "*");
+      setTimeout(() => done(false), 1000);
+    });
   }
 
-  // Places in a chat row that might open it (never the photo, which opens the profile picture).
+  // Where to press in a chat row: the inner frame (what WhatsApp listens to) or something inside
+  // it. The row, its gridcell and the aria-selected layer do NOT work. Never the photo.
   function clickTargets(row) {
-    const name = row.querySelector("span[title]");
-    const list = [row, row.firstElementChild, row.querySelector("[role='gridcell']"), row.querySelector("[tabindex]"),
-                  name && name.parentElement, name, name && name.closest("[role='gridcell'], [tabindex]")];
+    const list = [row.querySelector("[data-testid='cell-frame-container']"),
+                  row.querySelector("[data-testid='cell-frame-title']"),
+                  row.querySelector("span[title]")];
     const seen = new Set();
-    return list.filter((el) => el && !seen.has(el) && seen.add(el) &&
-                       !el.closest("img, [data-testid*='avatar' i], [data-testid*='photo' i]"));
+    return list.filter((el) => el && !seen.has(el) && seen.add(el));
   }
 
-  // Try the ways of opening a chat one by one, checking each time whether it really opened;
-  // the way that works is remembered and tried first next time.
+  // Try the places one by one, checking each time whether the chat really opened;
+  // the place that works is remembered and tried first next time.
   async function openChat(title) {
-    const { clickRecipe = null } = await chrome.storage.local.get("clickRecipe");
+    const { openRecipe = null } = await chrome.storage.local.get("openRecipe");
     const tries = [];
-    const recipes = [];
-    const count = Math.max(1, (findRow(title) ? clickTargets(findRow(title)).length : 1));
-    // (the full press-and-release sequence opened the wrong place in a test, so it is not tried)
-    for (const method of ["click", "enter"]) for (let i = 0; i < count; i++) recipes.push({ i, method });
-    if (clickRecipe) recipes.unshift(clickRecipe);
-    for (const recipe of recipes) {
+    const first = findRow(title);
+    const count = first ? clickTargets(first).length : 0;
+    const order = [...Array(count).keys()];
+    if (openRecipe !== null && openRecipe < count) order.unshift(openRecipe);
+    for (const i of order.filter((v, k, a) => a.indexOf(v) === k)) {
       const row = findRow(title);
       if (!row) return { ok: false, error: "列表里找不到这个对话", tries };
-      const target = clickTargets(row)[recipe.i];
+      const target = clickTargets(row)[i];
       if (!target) continue;
-      fire(target, recipe.method);
-      tries.push(`${recipe.method}#${recipe.i}`);
+      const delivered = await pagePress(target);
+      tries.push(`press#${i}${delivered ? "" : "(没送达)"}`);
       const opened = await waitFor(() => squash(selectedTitle()) === squash(title) || squash(headerTitle()) === squash(title), 2500);
       if (opened) {
-        await chrome.storage.local.set({ clickRecipe: recipe });
+        await chrome.storage.local.set({ openRecipe: i });
         return { ok: true, tries };
       }
-      // what happened, without names: was the row highlighted? did a chat window appear? whose?
       const sel = selectedTitle(), head = headerTitle();
-      tries[tries.length - 1] += `(选中:${sel ? (squash(sel) === squash(title) ? "是" : "别的") : "无"}` +
+      tries[tries.length - 1] += `(焦点:${document.hasFocus() ? "有" : "无"}` +
+        ` 选中:${sel ? (squash(sel) === squash(title) ? "是" : "别的") : "无"}` +
         ` 窗口:${document.querySelector("#main") ? "有" : "无"}` +
         ` 标题:${head ? (squash(head) === squash(title) ? "对" : "不对") : "无"})`;
     }
+    if (!count) return { ok: false, error: "这一行里找不到可以点的位置（WhatsApp 可能改版了，点“复制诊断信息”发给开发者）", tries };
     return { ok: false, error: "点不开这个对话：" + tries.join(" "), tries };
   }
 
@@ -380,9 +427,22 @@
   async function openNext(force = false) {
     if (busy || !queue.length) return null;
     if (!force && (!settings.autoOpen || settings.paused || personActive() || pageState() !== "ok")) return null;
+    const now = Date.now();
+    openTimes = openTimes.filter((t) => now - t < BURST_WINDOW_MS);
+    if (!force && now < pausedUntil) return null;
+    if (!force && openTimes.length >= BURST_MAX) {
+      pausedUntil = now + BURST_PAUSE_MS;
+      send({ type: "open-result", result: { ok: false, title: "（全部）", reason: "guard", at: new Date().toISOString(),
+        error: `10 分钟内已自动打开 ${openTimes.length} 次，太频繁，先停 15 分钟` } });
+      return null;
+    }
     busy = true;
     const title = queue.shift();
-    let result = { ok: false, title };
+    const reason = force ? "manual" : (reasons.get(title) || "activity");
+    reasons.delete(title);
+    openTimes.push(now);
+    lastOpenedAt.set(title, now);
+    let result = { ok: false, title, reason };
     try {
       const row = findRow(title);
       if (!row) return (result = { ...result, error: "列表里找不到这个对话" });
@@ -402,7 +462,7 @@
       scan(true);
       flush();
       const after = findRow(title);
-      if (after) handledLines.set(title, previewKey(rowInfo(after)));
+      if (after) handledStamp.set(title, rowInfo(after).ts);
       await recordOpenings();
       return result;
     } catch (e) {
@@ -504,7 +564,7 @@
       if (!queue.length) {
         const rows = chatRows().map(rowInfo);
         const open = squash(chatTitle());
-        const pick = rows.find((r) => !r.unread && handledLines.get(r.title) !== previewKey(r) && squash(r.title) !== open)
+        const pick = rows.find((r) => !r.unread && handledStamp.get(r.title) !== r.ts && squash(r.title) !== open)
           || rows.find((r) => !r.unread && squash(r.title) !== open);
         if (pick) queue.unshift(pick.title);
       }

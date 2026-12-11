@@ -116,11 +116,15 @@
   网页上也找不到号码。这时方向由插件按气泡“尾巴”判断（`tail-in` 客人 / `tail-out` 我们，没尾巴的跟上一条同一个人），
   对话按对话名归档：名字本身是号码时用号码，否则 `name:<手机里保存的联系人名>`
   （改了联系人名会变成新对话；以后接官方 API 拿到号码时再合并）。
-- 时间：从 `data-pre-plain-text`（`[10:21 pm, 11/12/2026] 名字: `）解析，只到分钟，日月顺序按电脑语言自动判断；
-  没有文字的照片用气泡上的时钟推算，第一次记录后不再改动。`wa_web.date_from_text` 标明是哪一种。
+- 时间：从 `data-pre-plain-text`（`[10:21 pm, 11/12/2026] 名字: `）解析，只到分钟，日月顺序按电脑语言自动判断。
+  没有文字的照片 / 语音用聊天里的日期分隔条（`day_label`：TODAY、Yesterday、星期一、10/12/2026…）加气泡上的时钟。
+  `wa_web.time_source` 标明可信度：`text` > `day_label` > `clock_guess`（只有时钟，按“今天或昨天”猜）> `seen`（看到它的时间）；
+  同一条消息再次记录时只会换成更可信的时间。每批之后按消息时间重新计算对话的首条 / 末条 / 最近收发时间和计数
+  （`recompute_conversation`），所以先被估算、后来拿到准确时间的消息会回到正确位置。
 - 插件版本记录在每批的 `ext_version`；网页结构变了只需要升级插件和解析器，旧事件可以 `reprocess_events` 重新解析。
 - 令牌：`.env` 的 `INBOX_CAPTURE_TOKENS=电脑名:令牌,…`，每台电脑一个；接口不需要登录，但没有正确令牌一律 401。
-- 插件 0.3 起可以“自动打开有新消息的对话”（左侧列表出现未读或预览变化时点开、往上翻几屏、再标回未读），
+- 插件 0.5 起可以“自动打开有新消息的对话”：只在 ① 未读消息在手机上看过（红点消失）或 ② 那一行的时间戳换成新的钟点
+  （有新消息，比如手机上回复了）时点开，往上翻几屏补历史；同一对话 5 分钟内不因“有动静”重复打开；10 分钟超过 15 次自动停 15 分钟；
   有人在用电脑时暂停。批次里的 `chat_preview` 带 `position`（在列表里的位置）。
 
 ### `inbox_devices` — 每台记录电脑的现状（一台一条）
@@ -139,6 +143,45 @@
 15 分钟没联络（`offline`）或网页问题持续 3 分钟以上就推送 ntfy（`INBOX_NTFY_URL`，没有就用 `APPOINTMENT_NTFY_URL`），
 没解决每 2 小时再提醒一次，恢复时通知一次。多个进程同时检查时用原子更新抢占，只会发一次。
 
+## 客服工作台（`/inbox`）
+
+只读的对话列表 + 聊天记录（按消息时间排序），以后在这里加 AI 回复草稿。代码：`luxury_app/inbox_desk.py`、`luxury_app/routes/inbox_desk.py`。
+
+- 只有 Admin 能用。有自己的登录（`/inbox/w/login`），“记住这台设备 30 天”，每次使用顺延；只对 `/inbox` 有效，系统其它页面仍是 20 分钟无操作退出。
+- 每次请求都重新查 `users`：账号被删或不再是 Admin，工作台立即进不去。
+- 同一分钟的 WhatsApp 消息靠 `capture_seq`（第一次记录时的顺序号，只在新插入时写）排先后。
+
+### `inbox_sessions` — 工作台记住的设备（一台一条）
+
+| 字段 | 说明 |
+|---|---|
+| `_id` | 令牌的 SHA-256（浏览器 cookie `le_inbox` 里是令牌本身，HttpOnly，路径 `/inbox`；数据库里没有令牌原文） |
+| `v` | 1 |
+| `user_id`, `username` | 谁的登录 |
+| `created_at`, `last_used_at`, `expires_at` | `expires_at` = 最近使用 + 30 天（最多每小时更新一次） |
+| `user_agent`, `ip` | 便于在“设备”里认出是哪台 |
+| `revoked_at` | 退出 / 被“退出其他设备”的时间；null 表示有效 |
+
+### AI 回复草稿（`inbox_ai.py`）
+
+工作台底部：默认按一下说话（语音指示），可切换打字；也可以“直接生成”。流程：录音 → OpenAI 转文字（`INBOX_AI_TRANSCRIBE_MODEL`，默认
+gpt-4o-mini-transcribe）→ 最近 30 条消息 + 指示 → 回复草稿（`INBOX_AI_MODEL`，默认 gpt-5.4-mini，Responses API，`store: false`）。
+草稿可以直接改、复制；再说一句会在当前草稿上修改。系统从不替我们发消息。系统提示词在 `inbox_ai.SYSTEM_PROMPT`，改了就把
+`PROMPT_VERSION` 改一下，方便以后对比效果。录音不保存。
+
+### `inbox_ai_runs` — 每次 AI 调用一条
+
+| 字段 | 说明 |
+|---|---|
+| `v`, `kind` | 1，`reply_draft`（以后其它 AI 功能用别的 kind） |
+| `conversation_id`, `channel`, `user` | 哪个对话、谁用的 |
+| `instruction` | `{source: voice/text/none, text, transcript_model}`；语音时 `text` 是转出来的文字 |
+| `prompt_version`, `model`, `context_message_ids`, `previous_draft` | 当时用的提示词版本、模型、给 AI 看的消息、在哪一版上修改 |
+| `output`, `error`, `usage`, `latency_ms` | 结果（`{text}`）或错误、token 用量、转写 / 生成耗时 |
+| `copied_at`, `copied_text`, `copied_edited` | 店员复制出去的最终文字，以及有没有改过 AI 的版本 |
+
+这些记录就是以后改进提示词、统计“AI 写的有多少被直接用了”的依据。
+
 ## 备份与恢复
 
 - 三个集合可以分开备份。最重要的是 `inbox_events`：只要它在，另外两个都能重建
@@ -152,3 +195,4 @@
 - 所有密钥只放在服务器 `.env` 里，代码和数据库里都没有。
 - 管理页 `/inbox/setup` 仅限 Admin。
 - 插件接口 `/inbox/capture/*` 不需要登录，每个请求必须带 `Authorization: Bearer <这台电脑的令牌>`。
+- 工作台 `/inbox`、`/inbox/w/*` 不走系统登录，用自己的设备 cookie（见上）；POST 照常需要 CSRF 令牌。
