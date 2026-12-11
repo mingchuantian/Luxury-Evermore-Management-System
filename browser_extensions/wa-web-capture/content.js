@@ -130,11 +130,34 @@
     return text ? "text" : "other";
   }
 
-  function chatTitle() {
+  function headerTitle() {
     const header = document.querySelector("#main header");
     if (!header) return null;
-    const span = header.querySelector("span[dir='auto'][title]") || header.querySelector("span[dir='auto']");
+    const span = header.querySelector("span[dir='auto'][title]") || header.querySelector("span[title]") ||
+      header.querySelector("span[dir='auto']");
     return span ? (span.getAttribute("title") || span.textContent || "").trim() || null : null;
+  }
+
+  // The chat highlighted in the left list (aria-selected), as a second opinion.
+  function selectedTitle() {
+    const side = document.querySelector("#pane-side");
+    const selected = side && side.querySelector("[aria-selected='true']");
+    const row = selected && selected.closest("[role='row'], [role='listitem']");
+    if (!row) return null;
+    const titled = row.querySelector("span[title]");
+    return titled ? (titled.getAttribute("title") || "").trim() || null : null;
+  }
+
+  // The list's name for the open chat (the list and the header can spell a name differently).
+  function chatTitle() {
+    const header = headerTitle();
+    const selected = selectedTitle();
+    if (selected && (!header || squash(header) === squash(selected))) return selected;
+    return header || selected;
+  }
+
+  function squash(t) {
+    return (t || "").replace(/[\u200e\u200f\u202a-\u202e\s]/g, "");
   }
 
   // ------------------------------------------------------------- open chat
@@ -206,7 +229,7 @@
     const rows = chatRows();
     if (!rows.length) return;
     const seenAt = new Date().toISOString();
-    const open = norm(chatTitle());
+    const open = squash(chatTitle());
     rows.slice(0, MAX_PREVIEW_ROWS).forEach((row, index) => {
       const info = rowInfo(row);
       if (!info.title || !info.lines.length) return;
@@ -226,7 +249,7 @@
         if (!info.unread) handledLines.set(info.title, key);
         return;
       }
-      if (norm(info.title) === open) {               // open right now: recorded live
+      if (squash(info.title) === open) {             // open right now: recorded live
         handledLines.set(info.title, key);
         return;
       }
@@ -291,12 +314,18 @@
       if (!target) continue;
       fire(target, recipe.method);
       tries.push(`${recipe.method}#${recipe.i}`);
-      if (await waitFor(() => norm(chatTitle()) === norm(title), 2500)) {
+      const opened = await waitFor(() => squash(selectedTitle()) === squash(title) || squash(headerTitle()) === squash(title), 2500);
+      if (opened) {
         await chrome.storage.local.set({ clickRecipe: recipe });
         return { ok: true, tries };
       }
+      // what happened, without names: was the row highlighted? did a chat window appear? whose?
+      const sel = selectedTitle(), head = headerTitle();
+      tries[tries.length - 1] += `(选中:${sel ? (squash(sel) === squash(title) ? "是" : "别的") : "无"}` +
+        ` 窗口:${document.querySelector("#main") ? "有" : "无"}` +
+        ` 标题:${head ? (squash(head) === squash(title) ? "对" : "不对") : "无"})`;
     }
-    return { ok: false, error: "点不开这个对话", tries };
+    return { ok: false, error: "点不开这个对话：" + tries.join(" "), tries };
   }
 
   async function waitFor(check, timeoutMs) {
@@ -474,8 +503,9 @@
       scan(true);
       if (!queue.length) {
         const rows = chatRows().map(rowInfo);
-        const pick = rows.find((r) => !r.unread && handledLines.get(r.title) !== previewKey(r) && norm(r.title) !== norm(chatTitle()))
-          || rows.find((r) => !r.unread && norm(r.title) !== norm(chatTitle()));
+        const open = squash(chatTitle());
+        const pick = rows.find((r) => !r.unread && handledLines.get(r.title) !== previewKey(r) && squash(r.title) !== open)
+          || rows.find((r) => !r.unread && squash(r.title) !== open);
         if (pick) queue.unshift(pick.title);
       }
       if (!queue.length) {
