@@ -120,6 +120,24 @@
   没有文字的照片用气泡上的时钟推算，第一次记录后不再改动。`wa_web.date_from_text` 标明是哪一种。
 - 插件版本记录在每批的 `ext_version`；网页结构变了只需要升级插件和解析器，旧事件可以 `reprocess_events` 重新解析。
 - 令牌：`.env` 的 `INBOX_CAPTURE_TOKENS=电脑名:令牌,…`，每台电脑一个；接口不需要登录，但没有正确令牌一律 401。
+- 插件 0.3 起可以“自动打开有新消息的对话”（左侧列表出现未读或预览变化时点开、往上翻几屏、再标回未读），
+  有人在用电脑时暂停。批次里的 `chat_preview` 带 `position`（在列表里的位置）。
+
+### `inbox_devices` — 每台记录电脑的现状（一台一条）
+
+| 字段 | 说明 |
+|---|---|
+| `_id` | 电脑名（`INBOX_CAPTURE_TOKENS` 里的名字） |
+| `v` | 1 |
+| `last_seen_at` / `last_capture_at` | 最近一次联络 / 最近一次带消息的上传 |
+| `state` / `state_since` | 网页状态：`ok`、`qr`（要扫码）、`other_window`、`phone_offline`、`loading`、`no_tab`、`unknown`，及开始时间 |
+| `info` | 最近一次心跳的详情（自动打开开关、24 小时内自动打开 / 自动刷新次数等），原样保存 |
+| `ext_version`, `account` | 插件版本，我们的号码 |
+| `alert` | 正在提醒的问题 `{key, since, sent_at}`，没有问题时为 null |
+
+只存“现在怎么样”，历史心跳仍在 `inbox_events`（`kind = wa_web_heartbeat`）。服务器每 2 分钟检查：
+15 分钟没联络（`offline`）或网页问题持续 3 分钟以上就推送 ntfy（`INBOX_NTFY_URL`，没有就用 `APPOINTMENT_NTFY_URL`），
+没解决每 2 小时再提醒一次，恢复时通知一次。多个进程同时检查时用原子更新抢占，只会发一次。
 
 ## 备份与恢复
 

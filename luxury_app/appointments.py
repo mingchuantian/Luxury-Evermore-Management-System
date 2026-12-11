@@ -98,9 +98,10 @@ def ntfy_url() -> str:
     return (os.getenv("APPOINTMENT_NTFY_URL") or "").strip()
 
 
-def notify(title: str, message: str, tags: str = "", priority: str = "default", sync: bool = False) -> None:
-    """Send to the ntfy topic (in the background unless sync)."""
-    url = ntfy_url()
+def notify(title: str, message: str, tags: str = "", priority: str = "default", sync: bool = False,
+           url: str = "") -> None:
+    """Send to the ntfy topic (in the background unless sync). ``url`` overrides the appointment topic."""
+    url = (url or "").strip() or ntfy_url()
     if not url:
         return
     if "://" not in url:

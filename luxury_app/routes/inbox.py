@@ -106,6 +106,10 @@ def register(app, colls: "inbox.Collections", config_factory=inbox.Config):
         if not isinstance(items, list) or len(items) > inbox_wa_web.MAX_ITEMS:
             return jsonify({"ok": False, "message": "bad items"}), 400
         kind = inbox_wa_web.KIND_CAPTURE if items else inbox_wa_web.KIND_HEARTBEAT
+        try:
+            inbox_wa_web.record_device(colls, device, body, has_items=bool(items))
+        except Exception:  # noqa: BLE001 – health bookkeeping never blocks storing messages
+            logger.exception("Could not update capture device %s", device)
         event_id = inbox.record_event(colls, provider=inbox_wa_web.PROVIDER, channel=inbox.CHANNEL_WHATSAPP,
                                       kind=kind, body=body, raw_size=len(raw),
                                       headers=dict(request.headers), extra={"device": device})

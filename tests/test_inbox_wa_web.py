@@ -1,6 +1,6 @@
 import json
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import mongomock
@@ -148,7 +148,7 @@ class RouteTests(unittest.TestCase):
         kinds = sorted(e["kind"] for e in self.colls.events.find({}))
         self.assertEqual(kinds, ["wa_web_capture", "wa_web_heartbeat"])
         status = inbox_wa_web.devices_status(self.colls)
-        self.assertEqual([(d["name"], d["logged_in"]) for d in status], [("shop-pc", True)])
+        self.assertEqual([(d["name"], d["state"], d["state_ok"]) for d in status], [("shop-pc", "ok", True)])
 
     def test_bare_ids_since_december_2026(self):
         new_in = {"kind": "message", "data_id": "3EB0C0FFEE1234567890", "chat_title": "Alice", "from_me": False,
@@ -186,6 +186,57 @@ class RouteTests(unittest.TestCase):
                                headers={"Authorization": "Bearer " + TOKEN})
         self.assertEqual(bad.status_code, 400)
         self.assertEqual(self.send({"items": "x"}).status_code, 400)
+
+
+class WatchdogTests(unittest.TestCase):
+    T0 = datetime(2026, 12, 11, 14, 0)
+
+    def setUp(self):
+        self.colls = inbox.Collections.from_db(mongomock.MongoClient().db)
+        self.sent = []
+        self.notify = lambda title, message, tags="", priority="default": self.sent.append(title)
+
+    def beat(self, page, at):
+        inbox_wa_web.record_device(self.colls, "shop-pc", {"ext_version": "0.3.0", "account": {"wid": OWN},
+                                                           "state": {"page": page, "auto_open": True}}, False, now=at)
+
+    def watch(self, minutes):
+        return inbox_wa_web.watch_devices(self.colls, self.notify, env=ENV,
+                                          now=self.T0 + timedelta(minutes=minutes))
+
+    def test_quiet_computer_alerts_once_reminds_and_recovers(self):
+        self.beat("ok", self.T0)
+        self.assertEqual(self.watch(10), [])
+        self.assertEqual(self.watch(16), ["shop-pc:offline"])
+        self.assertEqual(self.watch(20), [])                        # no repeat
+        self.assertEqual(self.watch(16 + 121), ["shop-pc:offline:again"])
+        self.beat("ok", self.T0 + timedelta(minutes=140))
+        self.assertEqual(self.watch(141), ["shop-pc:recovered"])
+        self.assertEqual(len(self.sent), 3)
+        self.assertIn("没有联络", self.sent[0])
+
+    def test_bad_page_state_needs_a_grace_period(self):
+        self.beat("ok", self.T0)
+        self.beat("qr", self.T0 + timedelta(minutes=1))
+        self.assertEqual(self.watch(2), [])                         # reload blip
+        self.beat("qr", self.T0 + timedelta(minutes=4))
+        self.assertEqual(self.watch(4), ["shop-pc:qr"])
+        self.beat("phone_offline", self.T0 + timedelta(minutes=5))
+        self.assertEqual(self.watch(9), ["shop-pc:phone_offline"])  # a different problem is a new alert
+        self.beat("ok", self.T0 + timedelta(minutes=10))
+        self.assertEqual(self.watch(10), ["shop-pc:recovered"])
+        doc = self.colls.events.database["inbox_devices"].find_one({"_id": "shop-pc"})
+        self.assertEqual((doc["account"], doc["ext_version"], doc["alert"]), ("6580000000", "0.3.0", None))
+
+    def test_two_workers_send_one_alert(self):
+        self.beat("ok", self.T0)
+        first = self.watch(20)
+        second = self.watch(20)
+        self.assertEqual((first, second), (["shop-pc:offline"], []))
+
+    def test_ntfy_url_prefers_inbox_topic(self):
+        self.assertEqual(inbox_wa_web.ntfy_url({"APPOINTMENT_NTFY_URL": "a", "INBOX_NTFY_URL": "b"}), "b")
+        self.assertEqual(inbox_wa_web.ntfy_url({"APPOINTMENT_NTFY_URL": "a"}), "a")
 
 
 if __name__ == "__main__":

@@ -43,19 +43,22 @@
   </div>
   {% if capture_devices %}
   <table class="table" style="margin-top:10px;">
-    <thead><tr><th>电脑</th><th>最近联络</th><th>最近记录消息</th><th>WhatsApp 网页</th><th>插件版本</th></tr></thead>
+    <thead><tr><th>电脑</th><th>状态</th><th>最近联络</th><th>最近记录消息</th><th>自动打开新对话</th><th>24 小时内</th><th>插件版本</th></tr></thead>
     <tbody>
     {% for d in capture_devices %}
       <tr>
         <td>{{ d.name }}</td>
-        <td>{% if d.last_seen_at %}{{ d.last_seen_at|dt8 }}{% else %}<span class="muted">还没联络过</span>{% endif %}</td>
+        <td>{% if d.state_ok %}<span style="color:#1b7f3b;">● {{ d.state_label }}</span>{% elif d.state %}<span style="color:#b00020;">● {{ d.state_label }}</span>{% if d.state_since and d.state != "offline" %}<div class="muted" style="font-size:12px;">从 {{ d.state_since|dt8 }}</div>{% endif %}{% if d.alert %}<div class="muted" style="font-size:12px;">已推送提醒</div>{% endif %}{% else %}<span class="muted">{{ d.state_label }}</span>{% endif %}</td>
+        <td>{% if d.last_seen_at %}{{ d.last_seen_at|dt8 }}{% else %}<span class="muted">—</span>{% endif %}</td>
         <td>{% if d.last_capture_at %}{{ d.last_capture_at|dt8 }}{% else %}<span class="muted">—</span>{% endif %}</td>
-        <td>{% if d.logged_in is sameas true %}<span style="color:#1b7f3b;">已登录</span>{% elif d.logged_in is sameas false %}<span style="color:#b00020;">未登录（要扫码）</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td>{% if d.auto_open is sameas true %}开{% elif d.auto_open is sameas false %}<span class="muted">关</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td style="font-size:13px;">{% if d.opened_24h is not none %}自动打开 {{ d.opened_24h }} 次{% endif %}{% if d.reloads_24h %}<br>自动刷新 {{ d.reloads_24h }} 次{% endif %}</td>
         <td>{{ d.ext_version or "—" }}</td>
       </tr>
     {% endfor %}
     </tbody>
   </table>
+  <p class="muted" style="font-size:13px;">电脑 15 分钟没联络，或网页需要扫码 / 手机没联网等超过 3 分钟，会推送到 ntfy（<code>INBOX_NTFY_URL</code>，没设置就用预约提醒的频道）；没解决每 2 小时再提醒一次，恢复时也会通知。</p>
   {% else %}
   <p class="muted">服务器还没有配置任何电脑的令牌。</p>
   {% endif %}

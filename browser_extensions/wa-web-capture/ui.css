@@ -12,3 +12,7 @@ button.secondary { background: #ececec; color: #1f1f1f; }
 .kv { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid #f0f0f0; }
 .ok { color: #1b7f3b; }
 .bad { color: #b00020; }
+label.check { display: flex; gap: 10px; align-items: flex-start; font-weight: normal; }
+label.check input { width: auto; margin-top: 4px; flex: none; }
+.small { font-size: 12px; }
+label.check.small { margin: 10px 0 0; }

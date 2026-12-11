@@ -116,6 +116,13 @@ def create_app():
     inbox_colls = inbox_store.Collections.from_db(db)
     inbox_store.ensure_indexes(inbox_colls)
     register_inbox(app, inbox_colls)
+    # WhatsApp Web capture computers: alert (ntfy) when one goes quiet or needs a person.
+    try:
+        from .inbox_wa_web import start_watchdog as start_wa_capture_watchdog
+        start_wa_capture_watchdog(inbox_colls)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).error(f"Failed to start WhatsApp capture watchdog: {e}", exc_info=True)
 
     # Must login to browse & operate
     require_login(app, users, idle_minutes=20)

@@ -259,16 +259,174 @@ def process_capture(colls: "inbox.Collections", event: Dict[str, Any], result: D
             colls.conversations.update_one({"_id": conv}, {"$set": update})
 
 
-def devices_status(colls: "inbox.Collections", env=os.environ) -> List[Dict[str, Any]]:
-    """Last batch / heartbeat seen from each configured computer (for the setup page)."""
+# ------------------------------------------------------------ device health
+# ``inbox_devices``: one small document per capture computer, the *current* picture
+# (the raw heartbeats stay in ``inbox_events``)::
+#
+#   {_id: "shop-pc", v: 1, last_seen_at, last_capture_at, ext_version, account,
+#    state: "ok" | "qr" | "other_window" | "phone_offline" | "loading" | "no_tab" | "unknown",
+#    state_since, info: {...latest heartbeat details...},
+#    alert: {key, since, sent_at} | null, updated_at}
+
+STATE_LABELS = {
+    "ok": "正常", "qr": "需要扫码登录", "other_window": "WhatsApp 在其他窗口打开了", "phone_offline": "手机没联网",
+    "loading": "一直在加载", "no_tab": "WhatsApp 网页没开", "unknown": "状态不明", "offline": "电脑没有联络",
+}
+BAD_STATES = {"qr", "other_window", "phone_offline", "loading", "no_tab"}
+OFFLINE_AFTER = timedelta(minutes=15)
+BAD_STATE_GRACE = timedelta(minutes=3)       # short blips (a reload, a phone reconnecting) are not alarms
+REMIND_EVERY = timedelta(hours=2)
+WATCH_EVERY_SECONDS = 120
+
+
+def devices_collection(colls: "inbox.Collections"):
+    return colls.events.database["inbox_devices"]
+
+
+def page_state(body: Dict[str, Any]) -> Optional[str]:
+    state = (body or {}).get("state")
+    if not isinstance(state, dict):
+        return None
+    page = state.get("page")
+    if page in STATE_LABELS:
+        return page
+    if state.get("logged_in") is True:
+        return "ok"
+    if state.get("logged_in") is False:
+        return "unknown"
+    return None
+
+
+def record_device(colls: "inbox.Collections", device: str, body: Dict[str, Any], has_items: bool,
+                  now: Optional[datetime] = None) -> None:
+    """Keep the device's current picture up to date (called on every batch and heartbeat)."""
+    now = now or inbox.utc_now()
+    devices = devices_collection(colls)
+    fields: Dict[str, Any] = {"last_seen_at": now, "updated_at": now,
+                              "ext_version": str(body.get("ext_version") or "")[:20] or None}
+    account = jid_user(((body.get("account") or {}).get("wid")))
+    if account:
+        fields["account"] = account
+    if has_items:
+        fields["last_capture_at"] = now
+    if isinstance(body.get("state"), dict):
+        fields["info"] = {k: v for k, v in body["state"].items() if isinstance(k, str)}
+    devices.update_one({"_id": device}, {"$set": fields, "$setOnInsert": {"v": 1, "alert": None}}, upsert=True)
+    state = page_state(body)
+    if state:
+        devices.update_one({"_id": device, "state": {"$ne": state}}, {"$set": {"state": state, "state_since": now}})
+
+
+def problem_of(doc: Dict[str, Any], now: datetime) -> Optional[str]:
+    last = doc.get("last_seen_at")
+    if not last or now - last > OFFLINE_AFTER:
+        return "offline"
+    state = doc.get("state")
+    since = doc.get("state_since") or last
+    if state in BAD_STATES and now - since >= BAD_STATE_GRACE:
+        return state
+    return None
+
+
+def ntfy_url(env=os.environ) -> str:
+    return ((env.get("INBOX_NTFY_URL") or env.get("APPOINTMENT_NTFY_URL") or "").strip())
+
+
+def watch_devices(colls: "inbox.Collections", notify, env=os.environ, now: Optional[datetime] = None) -> List[str]:
+    """Alert once when a computer goes quiet or WhatsApp Web needs a person; again every 2 hours
+    while it lasts; once more when it recovers. Safe with several workers (atomic claims)."""
+    now = now or inbox.utc_now()
+    devices = devices_collection(colls)
+    sent = []
+    for name in device_names(env):
+        doc = devices.find_one({"_id": name})
+        if not doc:
+            continue
+        problem = problem_of(doc, now)
+        alert = doc.get("alert") or None
+        current = (alert or {}).get("key")
+        label = STATE_LABELS.get(problem or "", problem or "")
+        if problem and problem != current:
+            claimed = devices.update_one({"_id": name, "alert": alert},
+                                         {"$set": {"alert": {"key": problem, "since": now, "sent_at": now}}})
+            if claimed.modified_count:
+                notify(f"WhatsApp 记录：{name} {label}",
+                       f"{name} 的 WhatsApp 网页需要处理：{label}。消息暂时没有记录进系统。", "warning", "high")
+                sent.append(f"{name}:{problem}")
+        elif problem and now - (alert.get("sent_at") or now) >= REMIND_EVERY:
+            claimed = devices.update_one({"_id": name, "alert.sent_at": alert.get("sent_at")},
+                                         {"$set": {"alert.sent_at": now}})
+            if claimed.modified_count:
+                notify(f"WhatsApp 记录：{name} 仍然{label}",
+                       f"从 {inbox_local(alert.get('since'))} 开始：{label}。", "warning", "high")
+                sent.append(f"{name}:{problem}:again")
+        elif not problem and current:
+            claimed = devices.update_one({"_id": name, "alert": alert}, {"$set": {"alert": None}})
+            if claimed.modified_count:
+                notify(f"WhatsApp 记录：{name} 已恢复", f"{name} 恢复正常，继续记录消息。", "white_check_mark", "default")
+                sent.append(f"{name}:recovered")
+    return sent
+
+
+def inbox_local(dt: Optional[datetime]) -> str:
+    if not dt:
+        return "?"
+    return (dt + timedelta(hours=8)).strftime("%m-%d %H:%M")
+
+
+def make_notifier(env=os.environ):
+    from . import appointments
+
+    def send(title, message, tags="", priority="default"):
+        url = ntfy_url(env)
+        if url:
+            appointments.notify(title, message, tags=tags, priority=priority, url=url)
+    return send
+
+
+_watch_thread = None
+
+
+def start_watchdog(colls: "inbox.Collections") -> None:
+    import logging
+    import threading
+    import time
+
+    global _watch_thread
+    if _watch_thread and _watch_thread.is_alive():
+        return
+    log = logging.getLogger(__name__)
+    notifier = make_notifier()
+
+    def loop():
+        while True:
+            try:
+                if device_names():
+                    watch_devices(colls, notifier)
+            except Exception:  # noqa: BLE001 – the watchdog must never stop
+                log.exception("WhatsApp capture watchdog tick failed")
+            time.sleep(WATCH_EVERY_SECONDS)
+
+    _watch_thread = threading.Thread(target=loop, name="wa-capture-watchdog", daemon=True)
+    _watch_thread.start()
+
+
+def devices_status(colls: "inbox.Collections", env=os.environ, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """Each configured computer's current picture (for the setup page)."""
+    now = now or inbox.utc_now()
+    devices = devices_collection(colls)
     out = []
     for name in device_names(env):
-        last_beat = colls.events.find_one({"provider": PROVIDER, "device": name}, sort=[("received_at", -1)])
-        last_msg = colls.events.find_one({"provider": PROVIDER, "device": name, "kind": KIND_CAPTURE},
-                                         sort=[("received_at", -1)])
-        state = ((last_beat or {}).get("body") or {}).get("state") or {}
-        out.append({"name": name, "last_seen_at": (last_beat or {}).get("received_at"),
-                    "last_capture_at": (last_msg or {}).get("received_at"),
-                    "logged_in": state.get("logged_in"),
-                    "ext_version": ((last_beat or {}).get("body") or {}).get("ext_version")})
+        doc = devices.find_one({"_id": name}) or {}
+        info = doc.get("info") or {}
+        problem = problem_of(doc, now) if doc else None
+        state = "offline" if problem == "offline" else doc.get("state")
+        out.append({"name": name, "last_seen_at": doc.get("last_seen_at"),
+                    "last_capture_at": doc.get("last_capture_at"), "ext_version": doc.get("ext_version"),
+                    "state": state, "state_label": STATE_LABELS.get(state or "", "还没联络过" if not doc else "—"),
+                    "state_ok": state == "ok", "state_since": doc.get("state_since"),
+                    "alert": (doc.get("alert") or {}).get("key"),
+                    "auto_open": info.get("auto_open"), "reloads_24h": info.get("reloads_24h"),
+                    "last_reload_at": inbox._from_iso(info.get("last_reload_at")) if info.get("last_reload_at") else None,
+                    "opened_24h": info.get("opened_24h")})
     return out

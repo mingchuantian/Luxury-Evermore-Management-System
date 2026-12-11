@@ -7,14 +7,35 @@
 </head>
 <body class="page">
   <h1>LE WhatsApp 记录 · 设置</h1>
-  <p class="muted">这个插件只读取 WhatsApp 网页版上已经显示的消息，存进 Luxury Evermore 管理系统。它不会点击、输入或发送任何东西。</p>
+  <p class="muted">把 WhatsApp 网页版上的消息记录进 Luxury Evermore 管理系统。插件不会替你打字或发送消息。</p>
 
+  <h2>连接</h2>
   <label>服务器地址
     <input id="server" type="url" placeholder="https://bagradar.com">
   </label>
   <label>设备令牌
     <input id="token" type="password" autocomplete="off" placeholder="服务器 .env 里 INBOX_CAPTURE_TOKENS 给这台电脑的那一段">
   </label>
+
+  <h2>自动记录新消息</h2>
+  <label class="check"><input id="autoOpen" type="checkbox">
+    <span><b>自动打开有新消息的对话</b><br><span class="muted">左边列表有新消息（客人发来的，或手机上回复的）时，自动点开那个对话把消息记下来。
+    有人在用这台电脑（1 分钟内动过鼠标或键盘）时会先等。适合没人用的常开电脑。<br>
+    注意：点开对话后客人那边会显示蓝色“已读”。</span></span>
+  </label>
+  <label class="check"><input id="restoreUnread" type="checkbox">
+    <span><b>记完后把对话标回“未读”</b><br><span class="muted">这样手机上的未读红点不会因为插件点开而消失。</span></span>
+  </label>
+  <label>第一次打开某个对话时，往上翻几屏加载更早的记录
+    <input id="historyScreens" type="number" min="0" max="30" step="1">
+  </label>
+
+  <h2>保持在线</h2>
+  <label class="check"><input id="keepTab" type="checkbox">
+    <span><b>保持 WhatsApp 网页一直开着</b><br><span class="muted">标签页被关掉会自动重新打开（固定在最左边）；页面卡住会自动刷新（最多每 10 分钟一次）；
+    不让 Chrome 把它休眠。需要扫码、手机没联网这类要人处理的情况，服务器会推送提醒。</span></span>
+  </label>
+
   <div class="row">
     <button id="save">保存</button>
     <button id="test" class="secondary">测试连接</button>
@@ -23,10 +44,10 @@
 
   <h2>用法</h2>
   <ol class="muted">
-    <li>在这个 Chrome 里打开 <b>web.whatsapp.com</b> 并扫码登录，标签页一直开着。</li>
-    <li>客人发来的消息：在左边列表里能看到，点开那个对话时整段都会被记录。</li>
+    <li>在这个 Chrome 里打开 <b>web.whatsapp.com</b> 并扫码登录。</li>
     <li>两个 WhatsApp 号：各用一个 Chrome 用户（个人资料），每个里面装一次插件。</li>
-    <li>插件图标上显示红色 <b>!</b> 表示没传上去，点图标看原因；数字表示还在排队的条数。</li>
+    <li>插件图标上的红色 <b>!</b> 表示有问题，点图标看原因；数字表示还在排队上传的条数。</li>
+    <li>电脑设置成不自动睡眠；Chrome 设置里打开“关闭 Google Chrome 后继续运行后台应用”。</li>
   </ol>
   <script src="options.js"></script>
 </body>
