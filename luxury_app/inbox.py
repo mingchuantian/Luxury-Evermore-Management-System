@@ -68,6 +68,7 @@ PREVIEW_CHARS = 200
 PROFILE_MAX_AGE = timedelta(days=7)
 MEDIA_MAX_BYTES = 50 * 1024 * 1024
 GRAPH_TIMEOUT = 20
+GRAPH_SLOW_TIMEOUT = 50          # Instagram conversation listings can take Meta a long time
 BACKFILL_MESSAGES_PER_CONVERSATION = 20      # Meta only returns the newest 20 per conversation
 
 SIGNATURE_HEADER = "X-Hub-Signature-256"
@@ -603,17 +604,21 @@ class GraphError(Exception):
 
 
 def graph(cfg: Config, method: str, path: str, token: str, params: Optional[Dict[str, Any]] = None,
-          session=None) -> Dict[str, Any]:
+          session=None, timeout: Optional[float] = None) -> Dict[str, Any]:
     if not token:
         raise GraphError("没有配置访问令牌（META_SYSTEM_TOKEN）")
     http = session or requests
     url = path if path.startswith("http") else f"{cfg.graph_base}/{path.lstrip('/')}"
     query = dict(params or {})
     query["access_token"] = token
-    if method == "GET":
-        response = http.get(url, params=query, timeout=GRAPH_TIMEOUT)
-    else:
-        response = http.post(url, data=query, timeout=GRAPH_TIMEOUT)
+    wait = timeout or GRAPH_TIMEOUT
+    try:
+        if method == "GET":
+            response = http.get(url, params=query, timeout=wait)
+        else:
+            response = http.post(url, data=query, timeout=wait)
+    except requests.Timeout:
+        raise GraphError(f"Meta 在 {int(wait)} 秒内没有回应，稍后再试一次")
     try:
         data = response.json()
     except ValueError:
@@ -706,7 +711,8 @@ def check_connection(cfg: Config, session=None) -> List[Dict[str, Any]]:
 
     def conversations():
         data = graph(cfg, "GET", f"{cfg.page_id}/conversations", page_token(cfg, session),
-                     {"platform": "instagram", "limit": 1}, session=session)
+                     {"platform": "instagram", "limit": 1, "fields": "id"}, session=session,
+                     timeout=GRAPH_SLOW_TIMEOUT)
         return "可以读取私信" + ("（已有对话）" if data.get("data") else "（暂时没有对话）")
 
     step("读取 Instagram 私信", conversations)
@@ -746,7 +752,7 @@ BACKFILL_FIELDS = ("messages.limit({n}){{id,created_time,from,to,message,is_unsu
                    "video_data{{url,preview_url}},file_url}},shares{{link,name}},story}}")
 
 
-def backfill_step(colls: Collections, cfg: Config, after: str = "", page_size: int = 5,
+def backfill_step(colls: Collections, cfg: Config, after: str = "", page_size: int = 2,
                   session=None, now: Optional[datetime] = None) -> Dict[str, Any]:
     """Import one page of Instagram conversations (newest 20 messages each).
 
@@ -758,17 +764,18 @@ def backfill_step(colls: Collections, cfg: Config, after: str = "", page_size: i
     params = {"platform": "instagram", "fields": "id,updated_time,participants", "limit": int(page_size)}
     if after:
         params["after"] = after
-    listing = graph(cfg, "GET", f"{cfg.page_id}/conversations", token, params, session=session)
+    listing = graph(cfg, "GET", f"{cfg.page_id}/conversations", token, params, session=session,
+                    timeout=GRAPH_SLOW_TIMEOUT)
     imported = {"conversations": 0, "messages": 0}
     for conv in listing.get("data") or []:
         fields = BACKFILL_FIELDS.format(n=BACKFILL_MESSAGES_PER_CONVERSATION)
         try:
             detail = graph(cfg, "GET", str(conv.get("id")), token, {"fields": f"participants,{fields}"},
-                           session=session)
+                           session=session, timeout=GRAPH_SLOW_TIMEOUT)
         except GraphError:   # an unknown field on a newer Graph version: retry with the basics
             detail = graph(cfg, "GET", str(conv.get("id")), token, {
                 "fields": f"participants,messages.limit({BACKFILL_MESSAGES_PER_CONVERSATION})"
-                          "{id,created_time,from,to,message}"}, session=session)
+                          "{id,created_time,from,to,message}"}, session=session, timeout=GRAPH_SLOW_TIMEOUT)
         event_id = record_event(colls, provider="meta", channel=CHANNEL_INSTAGRAM, kind=SOURCE_BACKFILL,
                                 body=detail, raw_size=len(json.dumps(detail, default=str)), now=now)
         colls.events.update_one({"_id": event_id}, {"$set": {"account_id": account_id}})

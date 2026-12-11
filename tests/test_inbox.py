@@ -339,6 +339,20 @@ class GraphTests(Base):
         self.assertIn("允许访问消息", by_name["读取 Instagram 私信"]["detail"])
         self.assertTrue(by_name["主页消息推送订阅"]["ok"])
 
+    def test_slow_meta_gives_a_clear_message(self):
+        import requests as real_requests
+
+        class Slow:
+            def get(self, url, params=None, timeout=None, stream=False):
+                self.timeout = timeout
+                raise real_requests.Timeout("read timed out")
+
+        slow = Slow()
+        with self.assertRaises(inbox.GraphError) as caught:
+            inbox.graph(cfg(), "GET", "PAGE1/conversations", "tok", session=slow, timeout=inbox.GRAPH_SLOW_TIMEOUT)
+        self.assertIn("没有回应", str(caught.exception))
+        self.assertEqual(slow.timeout, inbox.GRAPH_SLOW_TIMEOUT)
+
     def test_subscribe_falls_back_to_messages(self):
         posts = []
 
