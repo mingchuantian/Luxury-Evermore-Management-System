@@ -44,12 +44,17 @@
   </div>
   {% if capture_devices %}
   <table class="table" style="margin-top:10px;">
-    <thead><tr><th>电脑</th><th>状态</th><th>最近联络</th><th>最近记录消息</th><th>自动打开新对话</th><th>24 小时内</th><th>插件版本</th></tr></thead>
+    <thead><tr><th>电脑</th><th>状态</th><th>ntfy 提醒</th><th>最近联络</th><th>最近记录消息</th><th>自动打开新对话</th><th>24 小时内</th><th>插件版本</th></tr></thead>
     <tbody>
     {% for d in capture_devices %}
       <tr>
         <td>{{ d.name }}</td>
         <td>{% if d.state_ok %}<span style="color:#1b7f3b;">● {{ d.state_label }}</span>{% elif d.state %}<span style="color:#b00020;">● {{ d.state_label }}</span>{% if d.state_since and d.state != "offline" %}<div class="muted" style="font-size:12px;">从 {{ d.state_since|dt8 }}</div>{% endif %}{% if d.alert %}<div class="muted" style="font-size:12px;">已推送提醒</div>{% endif %}{% else %}<span class="muted">{{ d.state_label }}</span>{% endif %}</td>
+        <td style="white-space:nowrap;">
+          <button type="button" class="btn" data-alerts="{{ d.name }}" data-on="{{ '1' if d.alerts_on else '0' }}"
+                  style="{{ '' if d.alerts_on else 'background:#8a8f92;' }}">{{ "开" if d.alerts_on else "已关" }}</button>
+          {% if not d.alerts_on and d.alerts_changed_at %}<div class="muted" style="font-size:12px;">{{ d.alerts_changed_by or "" }} {{ d.alerts_changed_at|dt8 }} 关闭</div>{% endif %}
+        </td>
         <td>{% if d.last_seen_at %}{{ d.last_seen_at|dt8 }}{% else %}<span class="muted">—</span>{% endif %}</td>
         <td>{% if d.last_capture_at %}{{ d.last_capture_at|dt8 }}{% else %}<span class="muted">—</span>{% endif %}</td>
         <td>{% if d.auto_open is sameas true %}开{% elif d.auto_open is sameas false %}<span class="muted">关</span>{% else %}<span class="muted">—</span>{% endif %}</td>
@@ -59,7 +64,7 @@
     {% endfor %}
     </tbody>
   </table>
-  <p class="muted" style="font-size:13px;">电脑 15 分钟没联络，或网页需要扫码 / 手机没联网等超过 3 分钟，会推送到 ntfy（<code>INBOX_NTFY_URL</code>，没设置就用预约提醒的频道）；没解决每 2 小时再提醒一次，恢复时也会通知。</p>
+  <p class="muted" style="font-size:13px;">电脑 15 分钟没联络，或网页需要扫码 / 手机没联网等超过 3 分钟，会推送到 ntfy（<code>INBOX_NTFY_URL</code>，没设置就用预约提醒的频道）；没解决每 2 小时再提醒一次，恢复时也会通知。暂时不用插件时，把这台电脑的「ntfy 提醒」点成「已关」就不会再推送；重新打开后，如果问题还在会重新提醒一次。</p>
   {% else %}
   <p class="muted">服务器还没有配置任何电脑的令牌。</p>
   {% endif %}
@@ -93,6 +98,14 @@
     return r.json().catch(() => ({ok: false, message: "HTTP " + r.status}));
   }
   const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  document.querySelectorAll("[data-alerts]").forEach(button => button.onclick = async () => {
+    const on = button.dataset.on !== "1";
+    button.disabled = true;
+    const data = await post("/inbox/setup/device-alerts", {device: button.dataset.alerts, on});
+    if (data.ok) { location.reload(); return; }
+    button.disabled = false;
+    alert(data.message || "失败");
+  });
   const checkOut = document.getElementById("check-out");
   const toolOut = document.getElementById("tool-out");
 

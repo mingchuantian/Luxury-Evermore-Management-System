@@ -369,6 +369,19 @@ class WatchdogTests(unittest.TestCase):
         doc = self.colls.events.database["inbox_devices"].find_one({"_id": "shop-pc"})
         self.assertEqual((doc["account"], doc["ext_version"], doc["alert"]), ("6580000000", "0.3.0", None))
 
+    def test_alerts_can_be_switched_off(self):
+        self.beat("ok", self.T0)
+        self.assertEqual(self.watch(20), ["shop-pc:offline"])
+        inbox_wa_web.set_alerts(self.colls, "shop-pc", False, by="boss", env=ENV, now=self.T0 + timedelta(minutes=21))
+        self.assertEqual(self.watch(16 + 125), [])                  # no reminder while off
+        self.assertEqual(self.watch(16 + 500), [])
+        status = inbox_wa_web.devices_status(self.colls, env=ENV, now=self.T0 + timedelta(minutes=600))[0]
+        self.assertEqual((status["alerts_on"], status["alerts_changed_by"], status["alert"]), (False, "boss", None))
+        inbox_wa_web.set_alerts(self.colls, "shop-pc", True, env=ENV)
+        self.assertEqual(self.watch(601), ["shop-pc:offline"])      # back on: still offline -> told once
+        with self.assertRaises(ValueError):
+            inbox_wa_web.set_alerts(self.colls, "nobody", False, env=ENV)
+
     def test_two_workers_send_one_alert(self):
         self.beat("ok", self.T0)
         first = self.watch(20)

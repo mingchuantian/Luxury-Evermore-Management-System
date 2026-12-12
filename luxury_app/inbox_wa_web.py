@@ -550,7 +550,8 @@ def recompute_conversation(colls: "inbox.Collections", conv: str) -> None:
 #   {_id: "shop-pc", v: 1, last_seen_at, last_capture_at, ext_version, account,
 #    state: "ok" | "qr" | "other_window" | "phone_offline" | "loading" | "no_tab" | "unknown",
 #    state_since, info: {...latest heartbeat details...},
-#    alert: {key, since, sent_at} | null, updated_at}
+#    alert: {key, since, sent_at} | null, updated_at,
+#    alerts_off: true | absent, alerts_changed_at, alerts_changed_by}   (ntfy switch; absent = on)
 
 STATE_LABELS = {
     "ok": "正常", "layout": "WhatsApp 网页改版了，插件读不懂", "qr": "需要扫码登录", "other_window": "WhatsApp 在其他窗口打开了", "phone_offline": "手机没联网",
@@ -626,6 +627,10 @@ def watch_devices(colls: "inbox.Collections", notify, env=os.environ, now: Optio
         doc = devices.find_one({"_id": name})
         if not doc:
             continue
+        if doc.get("alerts_off"):                     # switched off on the setup page: stay quiet
+            if doc.get("alert"):
+                devices.update_one({"_id": name}, {"$set": {"alert": None}})
+            continue
         problem = problem_of(doc, now)
         alert = doc.get("alert") or None
         current = (alert or {}).get("key")
@@ -650,6 +655,21 @@ def watch_devices(colls: "inbox.Collections", notify, env=os.environ, now: Optio
                 notify(f"WhatsApp 记录：{name} 已恢复", f"{name} 恢复正常，继续记录消息。", "white_check_mark", "default")
                 sent.append(f"{name}:recovered")
     return sent
+
+
+def set_alerts(colls: "inbox.Collections", device: str, on: bool, by: str = "", env=os.environ,
+               now: Optional[datetime] = None) -> bool:
+    """Switch the ntfy alerts for one capture computer on or off. Returns the new setting.
+    Switching back on starts fresh: a problem that is still there is reported once, as new."""
+    if device not in device_names(env):
+        raise ValueError("unknown computer")
+    now = now or inbox.utc_now()
+    devices_collection(colls).update_one(
+        {"_id": device},
+        {"$set": {"alerts_off": not on, "alerts_changed_at": now, "alerts_changed_by": by, "alert": None},
+         "$setOnInsert": {"v": 1}},
+        upsert=True)
+    return bool(on)
 
 
 def inbox_local(dt: Optional[datetime]) -> str:
@@ -710,6 +730,8 @@ def devices_status(colls: "inbox.Collections", env=os.environ, now: Optional[dat
                     "state": state, "state_label": STATE_LABELS.get(state or "", "还没联络过" if not doc else "—"),
                     "state_ok": state == "ok", "state_since": doc.get("state_since"),
                     "alert": (doc.get("alert") or {}).get("key"),
+                    "alerts_on": not doc.get("alerts_off"), "alerts_changed_at": doc.get("alerts_changed_at"),
+                    "alerts_changed_by": doc.get("alerts_changed_by"),
                     "auto_open": info.get("auto_open"), "reloads_24h": info.get("reloads_24h"),
                     "last_reload_at": inbox._from_iso(info.get("last_reload_at")) if info.get("last_reload_at") else None,
                     "opened_24h": info.get("opened_24h")})

@@ -149,10 +149,12 @@
 | `info` | 最近一次心跳的详情（自动打开开关、24 小时内自动打开 / 自动刷新次数等），原样保存 |
 | `ext_version`, `account` | 插件版本，我们的号码 |
 | `alert` | 正在提醒的问题 `{key, since, sent_at}`，没有问题时为 null |
+| `alerts_off`, `alerts_changed_at`, `alerts_changed_by` | ntfy 提醒开关（设置页上按电脑切换）。`true` = 关；没有这个字段 = 开 |
 
 只存“现在怎么样”，历史心跳仍在 `inbox_events`（`kind = wa_web_heartbeat`）。服务器每 2 分钟检查：
 15 分钟没联络（`offline`）或网页问题持续 3 分钟以上就推送 ntfy（`INBOX_NTFY_URL`，没有就用 `APPOINTMENT_NTFY_URL`），
 没解决每 2 小时再提醒一次，恢复时通知一次。多个进程同时检查时用原子更新抢占，只会发一次。
+关掉某台电脑的提醒后完全不推送；重新打开时从头算，问题还在就再提醒一次。
 
 ## 客服工作台（`/inbox`）
 

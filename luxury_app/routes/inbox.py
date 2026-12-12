@@ -187,6 +187,17 @@ def register(app, colls: "inbox.Collections", config_factory=inbox.Config):
     def inbox_setup_wipe_wa_web():
         return jsonify({"ok": True, "result": inbox_wa_web.wipe(colls, by=session.get("username") or "")})
 
+    @app.post("/inbox/setup/device-alerts")
+    @require_roles(ROLE_ADMIN)
+    def inbox_setup_device_alerts():
+        body = request.get_json(silent=True) or {}
+        try:
+            on = inbox_wa_web.set_alerts(colls, str(body.get("device") or ""), bool(body.get("on")),
+                                         by=session.get("username") or "")
+        except ValueError as exc:
+            return jsonify({"ok": False, "message": str(exc)}), 400
+        return jsonify({"ok": True, "on": on})
+
     @app.post("/inbox/setup/rebuild-wa-web")
     @require_roles(ROLE_ADMIN)
     def inbox_setup_rebuild_wa_web():
