@@ -1,0 +1,14 @@
+# Not copied into the container
+.git
+.env
+.env.*
+!.env.example
+**/__pycache__
+**/*.pyc
+.pytest_cache
+tests
+browser_extensions
+deploy
+*.ipynb
+*.log
+start_debug.py

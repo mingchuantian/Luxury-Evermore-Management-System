@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from bson import ObjectId
 from flask import Flask
 
+from luxury_app.sites.common import SiteConfig, install_nav
 from luxury_app.auth import ROLE_ADMIN, ROLE_MANAGEMENT, ROLE_STAFF
 from luxury_app.claude_analytics import Options, build_report, norm_channel
 from luxury_app.routes.claude_analytics import register
@@ -358,6 +359,7 @@ class RouteTests(unittest.TestCase):
         app = Flask(__name__, template_folder="../templates")
         app.secret_key = "test-secret-that-is-long-enough-for-tests"
         app.jinja_env.filters["dt8"] = lambda v: v.strftime("%Y-%m-%d %H:%M:%S") if v else ""
+        install_nav(app, "core", SiteConfig())          # the menu comes from sites/registry.py
         for endpoint in LAYOUT_ENDPOINTS:
             app.add_url_rule(f"/_{endpoint}", endpoint, lambda: "x")
         app.add_url_rule("/items/<item_key>", "item_detail", lambda item_key: "x")

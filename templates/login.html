@@ -20,6 +20,7 @@
   <p><button class="btn" type="submit">登录</button></p>
 </form>
 
+{% if login_note %}<p class="muted">{{ login_note }}</p>{% endif %}
 <p class="muted">首次使用：如果系统还没有任何账号，请访问 <a href="{{ url_for('setup') }}">/setup</a> 创建初始 Admin。</p>
 {% endblock %}
 

@@ -1,0 +1,23 @@
+# Bag Radar on the server: how the program runs. Use deploy/deploy.sh; don't change containers by hand.
+# Secrets: .env next to this file (never committed), mounted read-only and read by app.py. MongoDB is on Atlas (MONGO_URI).
+services:
+  web:
+    build: .
+    image: bagradar-web
+    volumes:
+      - ./.env:/app/.env:ro            # read by app.py itself (exactly as written, `$` kept)
+    ports:
+      - "127.0.0.1:5001:5001"          # only nginx on this server can reach it
+    restart: unless-stopped            # comes back after a crash or a server restart
+    mem_limit: 900m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5001/login', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

@@ -1,2 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Files run on the Linux server: always Unix line endings, also in Windows checkouts.
+*.sh text eol=lf
+Dockerfile text eol=lf
+compose.yaml text eol=lf
+.dockerignore text eol=lf
+deploy/nginx/*.conf text eol=lf

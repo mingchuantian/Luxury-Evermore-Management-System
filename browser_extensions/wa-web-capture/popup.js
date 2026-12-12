@@ -36,6 +36,8 @@ function render() {
       html += line("累计记录消息", String(status.total_messages || 0));
       html += line("24 小时内自动打开", `${opened.filter((t) => t > dayAgo).length} 次`);
       if (page.waiting) html += line("等着打开的对话", String(page.waiting));
+      if (page.visible === false) html += `<p class="bad small">WhatsApp 网页现在在后台（被切走或窗口最小化了）。为了稳定，请给它单独一个 Chrome 窗口并放在前台。</p>`;
+      if (page.auto_open === false && token) html += `<p class="bad small">“自动打开有新消息的对话”没勾上：只会记录当前打开的那个对话。</p>`;
       const REASONS = { read: "手机上看过了", activity: "有新消息", manual: "手动检查", guard: "保护", sync: "补录" };
       if ((status.open_log || []).length) {
         html += `<div class="kv"><span>最近自动打开</span><b></b></div><ul class="log">` + status.open_log.map((o) =>

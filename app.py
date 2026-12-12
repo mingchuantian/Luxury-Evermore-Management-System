@@ -10,7 +10,13 @@ logging.basicConfig(
     stream=sys.stdout
 )
 
-from luxury_app import create_app
+# Secrets and settings: the .env file next to this one (see .env.example). Must run before
+# luxury_app is imported, because some modules read their settings at import time.
+from envfile import load_env_file
+
+load_env_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+
+from luxury_app import create_app  # noqa: E402
 
 app = create_app()
 

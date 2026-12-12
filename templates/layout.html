@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>库存管理 MVP</title>
+  <title>{{ site_title or "库存管理 MVP" }}</title>
   <meta name="csrf-token" content="{{ csrf_token }}">
   <style>
     :root {
@@ -289,63 +289,18 @@
 </head>
 <body>
   <nav>
-    {% if session.get("user_id") %}
-      {% if session.get("role") == "Management" %}
-        <a href="{{ url_for('management_index') }}">Dashboard</a>
-        <a href="{{ url_for('management_list_items') }}">Items</a>
-        <a href="/qr-check">QR Lookup</a>
-        <a href="/media">Scan &amp; Shoot</a>
-        <a href="/media/batch-model">Batch On-body Photos</a>
-        <a href="/shopify/files/bulk-upload">Bulk Upload to Shopify</a>
-        <a href="/ig-images">Instagram Listing</a>
-        <a href="{{ url_for('management_item_new_buyin_form') }}">Add Buy-In</a>
-        <a href="{{ url_for('management_item_new_consignment_form') }}">Add Consignment</a>
-        <span class="muted">User: {{ session.get("username") }} ({{ session.get("role") }})</span>
-        <a href="{{ url_for('logout') }}">Logout</a>
-      {% elif session.get("role") == "Staff" %}
-        <a href="{{ url_for('index') }}">仪表盘</a>
-        <a href="{{ url_for('list_items') }}">库存列表</a>
-        <a href="/qr-check">QR查链接</a>
-        <a href="/media">扫码拍照</a>
-        <a href="/media/batch-model">批量上身图</a>
-        <a href="/shopify/files/bulk-upload">批量图传Shopify</a>
-        <a href="/ig-images">Instagram 上新</a>
-        <a href="/telegram-images">生成 Telegram 图</a>
-        <a href="{{ url_for('item_new_buyin_form') }}">新增收货</a>
-        <a href="{{ url_for('item_new_consignment_form') }}">新增寄卖</a>
-        <span class="muted">当前：{{ session.get("username") }}（{{ session.get("role") }}）</span>
-        <a href="{{ url_for('logout') }}">登出</a>
-      {% else %}
-        <a href="{{ url_for('index') }}">仪表盘</a>
-        <a href="{{ url_for('list_items') }}">库存列表</a>
-        <a href="/qr-check">QR查链接</a>
-        <a href="/media">扫码拍照</a>
-        <a href="/media/batch-model">批量上身图</a>
-        <a href="/inventory-check">盘查库存</a>
-        <a href="/shopify/files/bulk-upload">批量图传Shopify</a>
-        <a href="/ig-images">Instagram 上新</a>
-        <a href="/telegram-images">生成 Telegram 图</a>
-        {% if session.get("role") == "Admin" %}<a href="/appointments">客人预约</a>{% endif %}
-        {% if session.get("role") == "Admin" %}<a href="/inbox">客服工作台</a><a href="/inbox/setup">客服消息接入</a>{% endif %}
-        {% if session.get("role") == "Admin" %}
-          <a href="/shopify-stock">Shopify库存更新{% if shopify_stock_alert_count %} <span id="shopify-stock-nav-count" style="color:#b00020; font-weight:700;">({{ shopify_stock_alert_count }})</span>{% endif %}</a>
-          <a href="/url-redirects">URL重定向管理</a>
-        {% endif %}
-        <a href="{{ url_for('item_new_buyin_form') }}">新增收货</a>
-        <a href="{{ url_for('item_new_consignment_form') }}">新增寄卖</a>
-        <a href="{{ url_for('analytics') }}">数据分析</a>
-        {% if session.get("role") == "Admin" %}<a href="/claude-analytics">Claude新增分析</a>{% endif %}
-        <a href="{{ url_for('audit_history') }}">操作历史</a>
-        <a href="{{ url_for('notes_list') }}">随记</a>
-        {% if session.get("role") == "Admin" %}
-          <a href="{{ url_for('admin_management_payments') }}">Management付款</a>
-          <a href="{{ url_for('users_list') }}">账号管理</a>
-        {% endif %}
-        <span class="muted">当前：{{ session.get("username") }}（{{ session.get("role") }}）</span>
-        <a href="{{ url_for('logout') }}">登出</a>
-      {% endif %}
+    {# The menu is built from luxury_app/sites/registry.py (FEATURES) — edit it there, not here. #}
+    {% if nav %}
+      {% for link in nav.links %}
+        <a href="{{ link.href }}">{{ link.title }}{% if link.badge == "shopify_stock" and shopify_stock_alert_count %} <span id="shopify-stock-nav-count" style="color:#b00020; font-weight:700;">({{ shopify_stock_alert_count }})</span>{% endif %}</a>
+      {% endfor %}
+      {% if nav.switch %}<a href="{{ nav.switch.href }}" style="font-weight:600;">{{ nav.switch.title }}</a>{% endif %}
+      <span class="muted">{{ nav.user }}</span>
+      <a href="{{ nav.logout }}">{{ nav.logout_title }}</a>
+    {% elif session.get("user_id") %}
+      <span class="muted">当前：{{ session.get("username") }}（{{ session.get("role") }}）</span>
     {% else %}
-      <a href="{{ url_for('login') }}">登录</a>
+      <a href="/login">登录</a>
     {% endif %}
   </nav>
 

@@ -9,8 +9,11 @@
 /inbox/w/api/conversations/<id>/draft      POST: AI reply draft (voice note or typed instruction)
 /inbox/w/api/drafts/<run id>/copied        POST: the text the staff copied (for improving drafts)
 
-These paths skip the main 20-minute login (see auth.require_login) and check the desk cookie
-themselves; only Admin users get in (inbox_desk.DESK_ROLES).
+Who is logged in is decided by an `auth` object:
+  - on its own (single-site mode): DeskCookieAuth — the desk's own 30-day cookie; these paths skip
+    the main 20-minute login (see auth.require_login); only Admin users get in (inbox_desk.DESK_ROLES).
+  - on the tools site: the tools login (sites/tools.py passes ToolsDeskAuth), so the desk login
+    page just sends people to the tools login and "devices" lists the tools-site logins.
 """
 
 import functools
@@ -30,12 +33,45 @@ def _cookie_secure() -> bool:
     return (os.getenv("INBOX_COOKIE_SECURE") or "true").strip().lower() not in ("0", "false", "no", "off")
 
 
-def register(app, colls: "inbox.Collections", users):
+class DeskCookieAuth:
+    """The desk's own login: a 30-day sliding cookie per device (single-site mode)."""
+    external_login = False
+    login_url = LOGIN_PATH
+
+    def __init__(self, colls, users):
+        self.colls, self.users = colls, users
+
+    def current(self):
+        return inbox_desk.resolve(self.colls, self.users, request.cookies.get(inbox_desk.COOKIE_NAME, ""))
+
+    def after(self, response):
+        # keep the browser's cookie as long-lived as the sliding server-side expiry
+        response.set_cookie(inbox_desk.COOKIE_NAME, request.cookies.get(inbox_desk.COOKIE_NAME),
+                            max_age=int(inbox_desk.LIFETIME.total_seconds()), path=inbox_desk.COOKIE_PATH,
+                            secure=_cookie_secure(), httponly=True, samesite="Lax")
+
+    def logout(self, session_id):
+        inbox_desk.revoke(self.colls, session_id)
+        response = make_response(redirect(LOGIN_PATH))
+        response.delete_cookie(inbox_desk.COOKIE_NAME, path=inbox_desk.COOKIE_PATH)
+        return response
+
+    def active(self, user_id):
+        return inbox_desk.active_sessions(self.colls, user_id)
+
+    def revoke(self, session_id, user):
+        inbox_desk.revoke(self.colls, session_id)
+
+    def revoke_others(self, user_id, keep_session_id, user):
+        return inbox_desk.revoke_others(self.colls, user_id, keep_session_id)
+
+
+def register(app, colls: "inbox.Collections", users, auth=None):
     inbox_desk.ensure_indexes(colls)
+    auth = auth or DeskCookieAuth(colls, users)
 
     def desk_user():
-        token = request.cookies.get(inbox_desk.COOKIE_NAME, "")
-        return inbox_desk.resolve(colls, users, token)
+        return auth.current()
 
     def needs_desk(api: bool):
         def deco(fn):
@@ -45,13 +81,10 @@ def register(app, colls: "inbox.Collections", users):
                 if not found:
                     if api:
                         return jsonify({"ok": False, "login": True, "message": "需要重新登录"}), 401
-                    return redirect(LOGIN_PATH)
+                    return redirect(auth.login_url)
                 g.desk_user, g.desk_session = found["user"], found["session_id"]
                 response = make_response(fn(*args, **kwargs))
-                # keep the browser's cookie as long-lived as the sliding server-side expiry
-                response.set_cookie(inbox_desk.COOKIE_NAME, request.cookies.get(inbox_desk.COOKIE_NAME),
-                                    max_age=int(inbox_desk.LIFETIME.total_seconds()), path=inbox_desk.COOKIE_PATH,
-                                    secure=_cookie_secure(), httponly=True, samesite="Lax")
+                auth.after(response)
                 response.headers["Cache-Control"] = "no-store"
                 return response
             return wrapper
@@ -60,12 +93,16 @@ def register(app, colls: "inbox.Collections", users):
     # --------------------------------------------------------------- login
     @app.get(LOGIN_PATH)
     def inbox_desk_login():
+        if auth.external_login:
+            return redirect(auth.login_url)
         if desk_user():
             return redirect(DESK_PATH)
         return render_template("inbox_desk_login.html", error=None)
 
     @app.post(LOGIN_PATH)
     def inbox_desk_login_post():
+        if auth.external_login:
+            return redirect(auth.login_url)
         username = (request.form.get("username") or "").strip()
         password = request.form.get("password") or ""
         user = users.find_one({"username": username}) if username else None
@@ -84,15 +121,12 @@ def register(app, colls: "inbox.Collections", users):
     @app.post("/inbox/w/logout")
     @needs_desk(api=False)
     def inbox_desk_logout():
-        inbox_desk.revoke(colls, g.desk_session)
-        response = make_response(redirect(LOGIN_PATH))
-        response.delete_cookie(inbox_desk.COOKIE_NAME, path=inbox_desk.COOKIE_PATH)
-        return response
+        return auth.logout(g.desk_session)
 
     @app.get("/inbox/w/devices")
     @needs_desk(api=True)
     def inbox_desk_devices():
-        rows = inbox_desk.active_sessions(colls, str(g.desk_user["_id"]))
+        rows = auth.active(str(g.desk_user["_id"]))
         return jsonify({"ok": True, "devices": [
             {"id": r["id"], "current": r["full_id"] == g.desk_session, "user_agent": r["user_agent"],
              "created_at": inbox_desk._iso(r["created_at"]), "last_used_at": inbox_desk._iso(r["last_used_at"])}
@@ -104,11 +138,11 @@ def register(app, colls: "inbox.Collections", users):
         body = request.get_json(silent=True) or {}
         user_id = str(g.desk_user["_id"])
         if body.get("others"):
-            return jsonify({"ok": True, "revoked": inbox_desk.revoke_others(colls, user_id, g.desk_session)})
+            return jsonify({"ok": True, "revoked": auth.revoke_others(user_id, g.desk_session, g.desk_user)})
         short = str(body.get("id") or "")
-        for row in inbox_desk.active_sessions(colls, user_id):
+        for row in auth.active(user_id):
             if row["id"] == short and short:
-                inbox_desk.revoke(colls, row["full_id"])
+                auth.revoke(row["full_id"], g.desk_user)
                 return jsonify({"ok": True, "revoked": 1})
         return jsonify({"ok": False, "message": "没找到这个设备"}), 404
 

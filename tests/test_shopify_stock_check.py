@@ -8,6 +8,7 @@ from unittest.mock import patch
 from bson import ObjectId
 from flask import Flask
 
+from luxury_app.sites.common import SiteConfig, install_nav
 from luxury_app import shopify_inventory
 from luxury_app import shopify_stock_check as check
 from luxury_app.auth import ROLE_ADMIN, ROLE_MANAGEMENT, ROLE_STAFF
@@ -253,6 +254,7 @@ class RouteTests(unittest.TestCase):
         app = Flask(__name__, template_folder="../templates")
         app.secret_key = "test-secret-that-is-long-enough-for-tests"
         app.jinja_env.filters["dt8"] = lambda value: str(value or "")
+        install_nav(app, "core", SiteConfig())          # the menu comes from sites/registry.py
         for endpoint in LAYOUT_ENDPOINTS:
             app.add_url_rule(f"/_{endpoint}", endpoint, lambda: "placeholder")
         app.add_url_rule("/items/<item_key>", "item_detail", lambda item_key: "x")

@@ -22,7 +22,7 @@
   const sentMessages = new Map();   // data-id -> fingerprint of what we last sent
   const rowSignature = new Map();   // chat title -> fingerprint of its row in the list (for previews)
   const rowState = new Map();       // chat title -> {key, unread} last time we looked
-  const handledStamp = new Map();   // chat title -> row timestamp already recorded
+  const handledStamp = new Map();   // chat title -> row key (time + last line) already recorded
   let listBaselined = false;
   let buffer = [];
   let scanTimer = null;
@@ -36,6 +36,18 @@
   const jitter = (ms) => ms + Math.floor(Math.random() * ms * 0.5);
 
   chrome.storage.local.get(DEFAULTS, (s) => { settings = { ...DEFAULTS, ...s }; });
+  // What each chat's row looked like when we last recorded it — kept across page reloads, so a chat
+  // that changed while the page was reloading / the computer was off is still noticed.
+  let handledLoaded = false;
+  chrome.storage.local.get({ handled: {} }, ({ handled }) => {
+    Object.entries(handled || {}).forEach(([title, key]) => { if (!handledStamp.has(title)) handledStamp.set(title, key); });
+    handledLoaded = true;
+  });
+  function saveHandled() {
+    if (!handledLoaded) return;
+    const entries = Array.from(handledStamp.entries()).slice(-800);
+    chrome.storage.local.set({ handled: Object.fromEntries(entries) });
+  }
   chrome.storage.onChanged.addListener((changes) => {
     for (const [key, change] of Object.entries(changes)) if (key in DEFAULTS) settings[key] = change.newValue;
   });
@@ -355,8 +367,15 @@
     const unread = unreadEl ? parseInt(unreadEl.textContent, 10) || 1 : 0;
     const stamp = row.querySelector("[data-testid='chat-list-timestamp']");
     const ts = ((stamp && stamp.innerText) || "").trim();
-    return { title, lines, unread, ts };
+    // The last line under the name: with the time it tells "something new" even within the same minute.
+    const second = row.querySelector("[data-testid='cell-frame-secondary']");
+    const titledLine = second && second.querySelector("span[title]");
+    const preview = norm(titledLine ? titledLine.getAttribute("title") : (second ? (second.innerText || "").replace(/\d+\s*$/, "") : ""));
+    const transient = TRANSIENT.test(preview);       // "typing…", "recording audio…": not a message
+    return { title, lines, unread, ts, preview, transient, key: `${ts}|${preview}` };
   }
+
+  const TRANSIENT = /^(typing|recording|正在输入|正在录|输入中|录音中)|(is|are) (typing|recording)|正在输入|正在录音/i;
 
   const norm = (t) => (t || "").replace(/[\u200e\u200f\u202a-\u202e]/g, "").replace(/\s+/g, " ").trim();
 
@@ -379,6 +398,7 @@
   // When to open a chat: only after its unread mark is gone (read on the phone, so the phone
   // keeps its red dot and notification), and only when its last line changed since we recorded it.
   function scanList() {
+    if (!handledLoaded) return;
     const rows = chatRows();
     if (!rows.length) return;
     const seenAt = new Date().toISOString();
@@ -396,22 +416,29 @@
         }
       }
       const prev = rowState.get(info.title);
-      rowState.set(info.title, { ts: info.ts, unread: info.unread });
+      rowState.set(info.title, { ts: info.ts, unread: info.unread, key: info.key });
+      if (info.transient) return;                    // someone is typing: wait for the real line
       if (!prev) {                                   // first sight (start-up, or scrolled into view)
-        if (!info.unread) handledStamp.set(info.title, info.ts);
-        return;
+        if (info.unread) return;
+        if (!handledStamp.has(info.title)) {         // never recorded: the hourly catch-up opens it
+          handledStamp.set(info.title, info.key);
+          return;
+        }
+        if (handledStamp.get(info.title) === info.key) return;
+        // changed while we were away (reload, computer off): fall through and treat it as new
       }
       if (squash(info.title) === open) {             // open right now: recorded live
-        handledStamp.set(info.title, info.ts);
+        handledStamp.set(info.title, info.key);
         return;
       }
       if (info.unread > 0) return;                   // not read on the phone yet: leave it alone
       if (groupTitles.has(info.title) && !settings.includeGroups) return;
-      if (prev.unread > 0) {
+      if (prev && prev.unread > 0) {
         enqueue(info.title, "read");                 // the customer's messages were just read on the phone
-      } else if (isClock(info.ts) && handledStamp.get(info.title) !== info.ts) {
-        // A new message time on the row (e.g. we replied from the phone). "Typing…", ticks turning
-        // blue, or "23:58" turning into "Yesterday" at midnight are not new messages.
+      } else if (isClock(info.ts) && handledStamp.get(info.title) !== info.key) {
+        // A new time or a new last line on the row (e.g. a reply from the phone, or a second message
+        // in the same minute). "Typing…", ticks turning blue, or "23:58" turning into "Yesterday"
+        // at midnight are not new messages.
         enqueue(info.title, "activity");
       }
     });
@@ -453,6 +480,13 @@
     return findRow(title);
   }
 
+  // WhatsApp draws only the rows on screen, so the list must sit at the top for us to see new
+  // messages and unread marks on the most recent chats.
+  function listToTop() {
+    const box = listScroller();
+    if (box && box.scrollTop > 0) box.scrollTop = 0;
+  }
+
   // Walk down the chat list and note each chat (title, time, unread), up to `limit` chats.
   async function listChats(limit) {
     const box = listScroller();
@@ -473,14 +507,19 @@
 
   // Catch up: queue every chat whose latest activity we have not recorded yet (or never opened).
   // Chats with unread messages are left for the phone (groups only if they are recorded at all).
-  const SWEEP_EVERY_MS = 6 * 3600 * 1000;
+  const SWEEP_MANUAL = 25;                 // 全部补录: the 25 most recent chats
+  const SWEEP_AUTO = 15;                   // hourly safety net: the 15 most recent (only those not fully recorded)
+  const SYNC_GAP_MS = [10000, 25000];      // catching up opens one chat every 10–25 s, like a person would
+  let nextSyncAt = 0;
+  const CATCH_UP_SCREENS = 8;              // reopening a chat: at most this far up to reach what we have
+  const SWEEP_EVERY_MS = 3600 * 1000;      // hourly safety net (only chats whose last line we have not recorded)
   async function sweep(limit, all) {
     const { deep = {} } = await chrome.storage.local.get("deep");
     const chats = await listChats(limit);
     let queued = 0;
     for (const info of chats) {
       if (info.unread > 0 || (groupTitles.has(info.title) && !settings.includeGroups)) continue;
-      if (!all && deep[info.title] && handledStamp.get(info.title) === info.ts) continue;
+      if (!all && deep[info.title] && handledStamp.get(info.title) === info.key) continue;
       if (!queue.includes(info.title)) { queue.push(info.title); reasons.set(info.title, "sync"); queued++; }
     }
     await chrome.storage.local.set({ lastSweepAt: Date.now() });
@@ -570,10 +609,20 @@
 
   // Scroll up a few screens so WhatsApp draws (and loads) earlier messages; each screen is
   // recorded by the observer on the way. Stops early when nothing older appears.
-  async function loadHistory(screens) {
+  // The oldest message drawn right now (skipping empty placeholders).
+  function topMessageId() {
+    const el = Array.from(document.querySelectorAll("#main [data-id]")).find((e) =>
+      !(e.parentElement && e.parentElement.closest("[data-id]")) && e.querySelector("[data-testid='msg-container'], [data-pre-plain-text]"));
+    return el ? el.getAttribute("data-id") : null;
+  }
+
+  // Scroll up `screens` screens; with `known` (ids recorded before this opening), stop as soon as
+  // the top of the screen is one of them (so a burst of 20 photos since last time is not cut off).
+  async function loadHistory(screens, known = null) {
     let steps = 0;
     let stuck = 0;
     for (; steps < screens; steps++) {
+      if (known && known.has(topMessageId())) break;
       const box = messageScroller();            // looked up again each time: WhatsApp may redraw it
       if (!box) break;
       const before = document.querySelectorAll("#main [data-id]").length;
@@ -601,6 +650,7 @@
   async function openNext(force = false) {
     if (busy || !queue.length) return null;
     const catchingUp = reasons.get(queue[0]) === "sync";      // a re-sync the person asked for runs without auto-open
+    if (catchingUp && !force && Date.now() < nextSyncAt) return null;
     if (!force && ((!settings.autoOpen && !catchingUp) || settings.paused || personActive() || pageState() !== "ok")) return null;
     const now = Date.now();
     openTimes = openTimes.filter((t) => now - t < BURST_WINDOW_MS);
@@ -616,12 +666,14 @@
     const reason = reasons.get(title) === "sync" ? "sync" : force ? "manual" : (reasons.get(title) || "activity");
     reasons.delete(title);
     if (reason !== "sync") openTimes.push(now);       // catching up has its own pace (one chat at a time)
+    else nextSyncAt = now + SYNC_GAP_MS[0] + Math.random() * (SYNC_GAP_MS[1] - SYNC_GAP_MS[0]);
     lastOpenedAt.set(title, now);
     let result = { ok: false, title, reason };
     try {
       const row = await findRowScrolling(title);
       if (!row) return (result = { ...result, error: "列表里找不到这个对话" });
       if (rowInfo(row).unread > 0 && !force) return (result = { ...result, error: "还没在手机上看过" });
+      const known = new Set(sentMessages.keys());           // what we had before this opening
       const opened = await openChat(title);
       result = { ...result, ...opened };
       if (!opened.ok) return result;
@@ -629,13 +681,13 @@
       if (isGroupChat()) {                                // internal group: remember and move on
         groupTitles.add(title);
         const after = findRow(title);
-        if (after) handledStamp.set(title, rowInfo(after).ts);
+        if (after) handledStamp.set(title, rowInfo(after).key);
         if (!settings.includeGroups) return (result = { ...result, note: "群聊，跳过" });
       }
       scan(true);
       const { deep = {} } = await chrome.storage.local.get("deep");
       const firstTime = !deep[title];
-      await loadHistory(firstTime ? Math.max(0, settings.historyScreens | 0) : 1);
+      await loadHistory(firstTime ? Math.max(0, settings.historyScreens | 0) : CATCH_UP_SCREENS, firstTime ? null : known);
       if (firstTime) {
         deep[title] = Date.now();
         await chrome.storage.local.set({ deep });
@@ -643,12 +695,13 @@
       scan(true);
       flush();
       const after = findRow(title);
-      if (after) handledStamp.set(title, rowInfo(after).ts);
+      if (after) handledStamp.set(title, rowInfo(after).key);
       await recordOpenings();
       return result;
     } catch (e) {
       return (result = { ...result, error: String(e && e.message || e) });
     } finally {
+      listToTop();                                      // the list only draws what is on screen: keep the newest chats visible
       busy = false;
       send({ type: "open-result", result: { ...result, at: new Date().toISOString() } });
     }
@@ -719,6 +772,7 @@
         page, layout, logged_in: page === "ok" || page === "phone_offline" || page === "layout",
         chat_open: !!document.querySelector("#main"),
         auto_open: !!settings.autoOpen, waiting: queue.length, person_active: personActive(),
+        visible: document.visibilityState === "visible", stale_reads: structure.stale || 0,
         opened_24h: opened.filter((t) => t > dayAgo).length, ext_version: EXT_VERSION, account: ownWid(),
       },
     });
@@ -748,7 +802,7 @@
       if (!queue.length) {
         const rows = chatRows().map(rowInfo);
         const open = squash(chatTitle());
-        const pick = rows.find((r) => !r.unread && handledStamp.get(r.title) !== r.ts && squash(r.title) !== open)
+        const pick = rows.find((r) => !r.unread && handledStamp.get(r.title) !== r.key && squash(r.title) !== open)
           || rows.find((r) => !r.unread && squash(r.title) !== open);
         if (pick) queue.unshift(pick.title);
       }
@@ -762,7 +816,7 @@
     if (message.type === "sweep") {
       // Answer at once (walking the list takes a while); the result goes to storage for the popup.
       reply({ ok: true, started: true });
-      sweep(80, true)
+      sweep(SWEEP_MANUAL, true)
         .then((r) => chrome.storage.local.set({ lastSweep: { ...r, at: new Date().toISOString() } }).then(() => openNext(true)))
         .catch((e) => chrome.storage.local.set({ lastSweep: { error: String(e && e.message || e), at: new Date().toISOString() } }));
       return false;
@@ -770,7 +824,8 @@
     if (message.type === "forget") {
       sentMessages.clear();
       handledStamp.clear();
-      rowState.forEach((v, title) => handledStamp.set(title, v.ts));   // no wave of re-opens: 全部补录 does that
+      rowState.forEach((v, title) => handledStamp.set(title, v.key));   // no wave of re-opens: 全部补录 does that
+      saveHandled();
       lastOpenedAt.clear();
       reply({ ok: true });
       return false;
@@ -790,10 +845,19 @@
   });
   setInterval(flush, FLUSH_EVERY_MS);
   setInterval(() => openNext(), 4000);
+  // Look at the list every 30 s even when the page is quiet (a chat waiting out its cool-down,
+  // a background tab that redraws less often…).
+  setInterval(() => {
+    try {
+      if (!busy && !personActive()) listToTop();       // left scrolled down (by a person or a lookup)
+      if (!settings.paused) scanList();
+    } catch (e) { /* next round */ }
+  }, 30 * 1000);
+  setInterval(saveHandled, 30 * 1000);
   setInterval(async () => {
     if (!settings.autoOpen || settings.paused || personActive() || pageState() !== "ok" || queue.length) return;
     const { lastSweepAt = 0 } = await chrome.storage.local.get("lastSweepAt");
-    if (Date.now() - lastSweepAt > SWEEP_EVERY_MS) sweep(40, false);
+    if (Date.now() - lastSweepAt > SWEEP_EVERY_MS) sweep(SWEEP_AUTO, false);
   }, 15 * 60 * 1000);
   setInterval(beat, BEAT_EVERY_MS);
   setTimeout(beat, 5000);

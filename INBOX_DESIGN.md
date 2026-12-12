@@ -158,7 +158,10 @@
 
 只读的对话列表 + 聊天记录（按消息时间排序），以后在这里加 AI 回复草稿。代码：`luxury_app/inbox_desk.py`、`luxury_app/routes/inbox_desk.py`。
 
-- 只有 Admin 能用。有自己的登录（`/inbox/w/login`），“记住这台设备 30 天”，每次使用顺延；只对 `/inbox` 有效，系统其它页面仍是 20 分钟无操作退出。
+- 只有 Admin 能用。
+- 拆站后（设置了 `TOOLS_URL`）：工作台在工具台 `tools.bagradar.com/inbox`，用工具台的登录（每台设备 `TOOLS_LOGIN_DAYS` 天，
+  记录在 `device_sessions`，见 ARCHITECTURE.md）；`/inbox/w/login` 只是跳到工具台登录，“设备”列表显示工具台的登录设备。
+- 没拆站时（单站模式）：有自己的登录（`/inbox/w/login`），“记住这台设备 30 天”，每次使用顺延；只对 `/inbox` 有效，系统其它页面仍是 20 分钟无操作退出。
 - 每次请求都重新查 `users`：账号被删或不再是 Admin，工作台立即进不去。
 - 同一分钟的 WhatsApp 消息靠 `capture_seq` 排先后：每次读取都按页面上的顺序重写（最近一次读取为准）。
 - **清空**：`客服消息接入` 页面的“清空 WhatsApp 网页记录”（`POST /inbox/setup/wipe-wa-web`，要输入“清空”确认）永久删除
@@ -168,7 +171,7 @@
   就清掉排队中的旧内容、忘记“已经上传过什么”，再点“全部补录”即可从头完整记录。
 - **重建**（只有接口，没有按钮）：`POST /inbox/setup/rebuild-wa-web` 删除解析结果后用当前解析器重新解析全部原始上传，原始上传不动。
 
-### `inbox_sessions` — 工作台记住的设备（一台一条）
+### `inbox_sessions` — 工作台记住的设备（一台一条；只在单站模式下使用）
 
 | 字段 | 说明 |
 |---|---|
