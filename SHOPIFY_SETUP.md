@@ -28,7 +28,7 @@ excluded. By default, a complete synchronization runs every hour.
 
    | Scope | Used for |
    |---|---|
-   | `write_products` (covers `read_products`) | product lookup, hourly SKU sync, "修改 SKU" |
+   | `write_products` (covers `read_products`) | product lookup, hourly SKU sync, "修改 SKU", 批量图传「同时创建商品」 |
    | `write_files` | bulk Content image uploader |
    | `read_inventory`, `write_inventory` | set Shopify inventory to 0 when an item is sold; 已无同款 button |
    | `read_online_store_navigation`, `write_online_store_navigation` | URL redirects |

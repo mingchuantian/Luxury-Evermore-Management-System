@@ -1,15 +1,17 @@
 """Appointments: the shared schedule behind a secret link, plus its Admin page.
 
 /schedule/<token>…  — no login; the long random token in the link is the key.
+    /photo-upload            POST multipart (id, by, file): one photo, stored on the server
+    /photo/<key>?size=       GET  thumb | preview | original (photos are files on the server's disk)
 /appointments       — Admin: show / copy / replace the link, send a test notification.
 """
 
 import logging
 
-from flask import abort, jsonify, redirect, render_template, request, url_for
+from flask import abort, jsonify, redirect, render_template, request, send_file, url_for
 
 from .. import appointments as ap
-from .. import media_store
+from .. import local_files
 from ..auth import ROLE_ADMIN, require_roles
 
 logger = logging.getLogger(__name__)
@@ -30,13 +32,8 @@ def register(app, appointments):
     def _error(message, status=400):
         return _private(jsonify({"ok": False, "message": message})), status
 
-    def _store():
-        """Photo storage (OSS); None when it is not set up."""
-        try:
-            store = media_store.get_store()
-            return None if store.configuration_error() else store
-        except Exception:  # noqa: BLE001
-            return None
+    def _photo_url(token):
+        return lambda key, size: url_for("schedule_photo", token=token, key=key, size=size)
 
     # ------------------------------------------------------------ shared page
     @app.get("/schedule/<token>")
@@ -49,9 +46,9 @@ def register(app, appointments):
     def schedule_list(token):
         _check(token)
         past = request.args.get("past") == "1"
-        store = _store()
-        return _private(jsonify({"ok": True, "items": ap.list_appointments(appointments, past=past, store=store),
-                                 "photos_enabled": store is not None}))
+        return _private(jsonify({"ok": True, "items": ap.list_appointments(appointments, past=past,
+                                                                           photo_url=_photo_url(token)),
+                                 "photos_enabled": True}))
 
     @app.post("/schedule/<token>/save")
     def schedule_save(token):
@@ -71,37 +68,38 @@ def register(app, appointments):
         _check(token)
         payload = request.get_json(silent=True) or {}
         try:
-            ap.delete(appointments, str(payload.get("id") or ""), by=ap.by_of(payload), store=_store())
+            ap.delete(appointments, str(payload.get("id") or ""), by=ap.by_of(payload))
         except ap.AppointmentError as exc:
             return _error(str(exc))
         return _private(jsonify({"ok": True}))
 
-    @app.post("/schedule/<token>/photo-url")
-    def schedule_photo_url(token):
+    @app.post("/schedule/<token>/photo-upload")
+    def schedule_photo_upload(token):
         _check(token)
-        store = _store()
-        if store is None:
-            return _error("Photo storage is not set up.", 503)
-        body = request.get_json(silent=True) or {}
+        upload = request.files.get("file")
+        if upload is None:
+            return _error("No photo received.")
         try:
-            plan = ap.plan_photo(appointments, store, str(body.get("id") or ""), str(body.get("name") or ""),
-                                 str(body.get("type") or ""), int(body.get("size") or 0))
-        except ap.AppointmentError as exc:
-            return _error(str(exc))
-        return _private(jsonify({"ok": True, **plan}))
-
-    @app.post("/schedule/<token>/photo-done")
-    def schedule_photo_done(token):
-        _check(token)
-        store = _store()
-        if store is None:
-            return _error("Photo storage is not set up.", 503)
-        body = request.get_json(silent=True) or {}
-        try:
-            ap.add_photo(appointments, store, str(body.get("id") or ""), str(body.get("key") or ""), by=ap.by_of(body))
+            ap.save_photo(appointments, str(request.form.get("id") or ""), upload.filename or "",
+                          upload.mimetype or "", upload.stream, by=ap.by_of(request.form))
         except ap.AppointmentError as exc:
             return _error(str(exc))
         return _private(jsonify({"ok": True}))
+
+    @app.get("/schedule/<token>/photo/<path:key>")
+    def schedule_photo(token, key):
+        _check(token)
+        if not key.startswith("appointments/") or not local_files.exists(key):
+            abort(404)
+        size = request.args.get("size", "original")
+        path = local_files.sized(key, size)
+        response = send_file(str(path), mimetype=local_files.guess_mimetype(path), conditional=True,
+                             as_attachment=size == "original" and request.args.get("download") == "1",
+                             download_name=key.rsplit("/", 1)[-1])
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "private, max-age=86400"   # photo files never change
+        return response
 
     @app.post("/schedule/<token>/photos-added")
     def schedule_photos_added(token):
@@ -116,12 +114,9 @@ def register(app, appointments):
     @app.post("/schedule/<token>/photo-delete")
     def schedule_photo_delete(token):
         _check(token)
-        store = _store()
-        if store is None:
-            return _error("Photo storage is not set up.", 503)
         body = request.get_json(silent=True) or {}
         try:
-            ap.remove_photo(appointments, store, str(body.get("id") or ""), str(body.get("key") or ""), by=ap.by_of(body))
+            ap.remove_photo(appointments, str(body.get("id") or ""), str(body.get("key") or ""), by=ap.by_of(body))
         except ap.AppointmentError as exc:
             return _error(str(exc))
         return _private(jsonify({"ok": True}))

@@ -5,6 +5,7 @@
   "intro": "Paste a product link (or the QR short link / SKU). The first photo stays as it is; every other photo gets white bands above and below so the whole set is one portrait shape for an Instagram carousel. Downloads are the Shopify originals: untouched, or saved as lossless PNG when bands are added." if english else "贴入商品链接（或二维码短链接 / SKU）。首图保持原样，其余每张图在上下补白边，整组变成同一个竖版比例，可以直接发 IG 多图帖。下载的都是 Shopify 原图：不用改的原样给你，补了白边的存成无损 PNG，原图每个像素都不变。",
   "placeholder": "Product link, short link or SKU" if english else "商品链接、二维码短链接或 SKU",
   "go": "Get photos" if english else "获取图片",
+  "clear": "Clear" if english else "清空",
   "ratio": "Shape" if english else "比例",
   "auto": "Same as the first photo (recommended)" if english else "跟随首图（推荐）",
   "r34": "3:4 (tallest)" if english else "3:4（最高）",
@@ -39,7 +40,11 @@
 <style>
   .ig-page { max-width: 1100px; }
   .ig-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
-  .ig-form input[type=text] { flex: 1 1 360px; min-height: 42px; font-size: 16px; padding: 6px 10px; }
+  .ig-q-wrap { position: relative; flex: 1 1 360px; display: flex; }
+  .ig-q-wrap input[type=text] { flex: 1; min-height: 42px; font-size: 16px; padding: 6px 64px 6px 10px; }
+  .ig-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); min-height: 30px; padding: 2px 10px;
+              border: 1px solid #ccc; border-radius: 15px; background: #f3f3f3; color: #333; font-size: 13px; cursor: pointer; }
+  .ig-clear[hidden] { display: none; }
   .ig-form select, .ig-form button { min-height: 42px; }
   .ig-msg { margin: 8px 0; font-weight: 600; }
   .ig-msg.bad { color: #b00020; }
@@ -74,7 +79,10 @@
   {% if setup_error %}<div class="ig-msg bad">{{ setup_error }}</div>{% endif %}
 
   <form class="ig-form" id="ig-form">
-    <input type="text" id="ig-q" placeholder="{{ T.placeholder }}" value="{{ initial_query }}" autocomplete="off" autofocus>
+    <span class="ig-q-wrap">
+      <input type="text" id="ig-q" placeholder="{{ T.placeholder }}" value="{{ initial_query }}" autocomplete="off" autofocus>
+      <button type="button" class="ig-clear" id="ig-clear" {% if not initial_query %}hidden{% endif %}>{{ T["clear"] }}</button>
+    </span>
     <label>{{ T.ratio }}
       <select id="ig-ratio">
         <option value="auto">{{ T.auto }}</option>
@@ -91,6 +99,12 @@
 <script>
 (() => {
   const T = {{ T|tojson }};
+  // 清空: one tap empties the link box (and puts the cursor back in it)
+  (() => {
+    const box = document.getElementById("ig-q"), clear = document.getElementById("ig-clear");
+    box.addEventListener("input", () => { clear.hidden = !box.value; });
+    clear.addEventListener("click", () => { box.value = ""; clear.hidden = true; box.focus(); });
+  })();
   const form = document.getElementById("ig-form");
   const input = document.getElementById("ig-q");
   const ratioSelect = document.getElementById("ig-ratio");

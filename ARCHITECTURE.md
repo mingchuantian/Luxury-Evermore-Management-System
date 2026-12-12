@@ -28,6 +28,7 @@ envfile.py                  原样读取 .env（值里的 $ # 都保留）
 Dockerfile / compose.yaml   程序怎么在服务器上运行
 deploy/                     部署脚本和 nginx 配置（deploy/README.md 是操作手册）
 db.py                       连接 MongoDB（MONGO_URI / MONGO_DB）
+data/                       存在服务器硬盘上的文件（预约照片……），不进 git；见下面“文件存在哪”
 models.py                   now() 等小工具
 luxury_app/
   app_factory.py            create_app()：建核心站；设了 TOOLS_URL 再建工具台并按域名分流
@@ -39,6 +40,7 @@ luxury_app/
   device_login.py           工具台“每台设备一个登录”（device_sessions 集合）
   auth.py                   核心站登录检查（20 分钟）、角色常量、require_roles
   security.py               CSRF
+  local_files.py            存在服务器 data/ 文件夹里的文件（保存、删除、缩略图）
   collection_scope.py       Staff 自动改读 items_view（没有成本/寄卖人等字段）
   routes/                   每个功能的网址（一个功能一个文件，register(app, ...) 把网址挂上去）
   *.py                      各功能的业务逻辑（Shopify、OSS、预约、客服消息、分析……），不依赖 Flask 页面
@@ -85,7 +87,7 @@ SHOPIFY_SETUP.md            Shopify 应用和权限的配置
 | `notes` | 随记 |
 | `management_commission_payments` | 给 Management 的佣金付款 |
 | `inventory_check_sessions` | 盘查库存的记录 |
-| `appointments` | 客人预约 |
+| `appointments` | 客人预约（`photos: [{key, at, by}]`，key 是 `data/` 里的路径） |
 | `background_jobs` / `items_view_maintenance_logs` | 后台任务的锁和日志 |
 | `device_sessions` | 工具台的登录（一台设备一条，可撤销） |
 | `inbox_*` | 客服消息：原始事件、消息、对话、设备状态、AI 草稿记录等，见 `INBOX_DESIGN.md` |
@@ -96,6 +98,17 @@ SHOPIFY_SETUP.md            Shopify 应用和权限的配置
 - 需要新集合时要设计周全，考虑以后的扩展（消息分析、AI 增强等），争取以后加功能不用再改结构。
 - 任何版本都要能读懂 v1 时备份的数据（向后兼容）。
 - 能现算的结果（检查、对比、统计）尽量现算，不存进数据库，避免数据库又大又乱。
+
+## 文件存在哪
+
+| 文件 | 存在 | 说明 |
+|---|---|---|
+| 客人预约的照片 | 服务器的 `data/appointments/<预约 id>/` | 浏览器传给我们自己的服务器（`local_files.py`）；凭预约的秘密链接才能看 |
+| 商品图片视频（扫码拍照、批量上身图） | 阿里云 OSS | 浏览器直接传到 OSS，见 `MEDIA_OSS_SETUP.md` |
+| 批量换首图背景的下载 | 不存 | 从 Shopify 原图现取、打包，直接下载 |
+
+`data/` 在 Docker 里挂载到 `/app/data`（`compose.yaml`），重建、重启都不会丢。
+**换服务器或备份时，`data/` 要和 `.env` 一起拷走。** `data/.cache/` 里是看图用的小图，删了会自动重新生成。
 
 ## 后台任务（在同一个进程里跑）
 
@@ -127,6 +140,8 @@ nginx 负责 HTTPS 和域名转发（配置在 `deploy/nginx/bagradar.conf`）�
 - 每次更新：在服务器项目文件夹运行 `bash deploy/deploy.sh`（拉代码 → 构建 → 重启 → 检查）。
 - 第一次准备服务器、打开工具台、退回旧版本：见 `deploy/README.md`。
 - 设置 `.env` 里的 `TOOLS_URL=https://tools.bagradar.com` 才会分成两个站；删掉就回到单站模式。
+- 每个网址都要加进阿里云 OSS 的跨域设置（CORS）来源：工具台的扫码拍照、批量上身图是浏览器直接传到 OSS 的，
+  少了某个域名，在那个域名下上传就会失败（见 `MEDIA_OSS_SETUP.md`）。预约照片存在服务器上，不受影响。
 - 服务器上的配置都在仓库里，不在服务器上手改；要改就改仓库里的文件再运行脚本。
 
 ## 测试

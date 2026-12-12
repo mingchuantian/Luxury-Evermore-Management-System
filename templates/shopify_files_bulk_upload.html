@@ -23,6 +23,19 @@
   .upload-ok { color:#26623a; font-weight:600; }
   .upload-failed { color:#9a3232; font-weight:600; }
   .upload-processing { color:#435e69; font-weight:600; }
+  .upload-qr { color:#6b6a66; }
+  .listing-toggle { display:block; margin:0 0 12px; padding:12px 14px; border:1px solid #d6dadc; border-radius:8px; background:#fff; }
+  .listing-toggle label { display:flex; gap:8px; align-items:center; font-weight:600; cursor:pointer; }
+  .listing-toggle input { width:18px; height:18px; }
+  .listing-toggle .muted { margin:6px 0 0 26px; font-size:13px; }
+  .listing-alert { border-color:#b44 !important; background:#fff1f1 !important; }
+  .listing-warn { border-color:#c98b2b !important; background:#fff8ec !important; }
+  .listing-groups td { vertical-align:middle; }
+  .listing-groups .thumbs { display:flex; gap:4px; align-items:center; }
+  .listing-groups .thumbs img { width:42px; height:42px; object-fit:cover; border-radius:4px; background:#eceae4; }
+  .listing-groups .thumbs .qr-thumb { outline:2px solid #3e4b51; }
+  .listing-groups .sku { font-family:ui-monospace,Menlo,Consolas,monospace; font-weight:700; letter-spacing:.04em; }
+  .listing-groups .odd { color:#9a5b00; font-size:12px; display:block; }
   @media (max-width: 720px) {
     .upload-dropzone { padding:22px 12px; }
     .upload-actions .btn { flex:1 1 145px; }
@@ -33,9 +46,9 @@
   <h2>{{ "Bulk Upload Images to Shopify" if management_ui else "批量图传 Shopify" }}</h2>
   <p class="muted">
     {% if management_ui %}
-      Upload images directly from this browser to Shopify Content &gt; Files. Images are not linked to products automatically.
+      Upload images directly from this browser to Shopify Content &gt; Files. Images are linked to products only when “Also create Shopify products” below is ticked.
     {% else %}
-      图片会从当前浏览器直接上传到 Shopify「Content &gt; Files」，不再经过本 Web App。系统不会自动把图片关联到商品，上传后可在 Shopify 后台手动选择。
+      图片会从当前浏览器直接上传到 Shopify「Content &gt; Files」，不再经过本 Web App。不勾选下面的「同时创建 Shopify 商品」时，图片不会关联到商品，上传后可在 Shopify 后台手动选择。
     {% endif %}
   </p>
 
@@ -45,6 +58,18 @@
     {% else %}
       图片会严格按你选择的顺序写入 Shopify；某张失败会当场自动重试，不会排到最后。中途切到别的 App 会自动暂停，回到本页面后接着传。Shopify Content 文件可公开访问，请勿上传机密资料或客户个人信息。
     {% endif %}
+  </div>
+
+  <div class="listing-toggle">
+    <label><input type="checkbox" id="make-listings">
+      {{ "Also create Shopify products (grouped by QR code)" if management_ui else "同时创建 Shopify 商品（按二维码分组）" }}</label>
+    <div class="muted">
+      {% if management_ui %}
+        For each bag: its product photos first, then a photo of its QR tag. The QR photo is not uploaded. Each group becomes a draft product with its photos in order; title and SKU = the SKU. If any SKU is already on Shopify, nothing is uploaded.
+      {% else %}
+        每个包：先放它的商品图，最后一张是它的二维码照片。二维码照片本身不上传；每组图按顺序建成一个<b>草稿</b>商品，标题和 SKU 都填这个 SKU。只要有一个 SKU 已经在 Shopify 上出现过，就提醒并停止，不上传。
+      {% endif %}
+    </div>
   </div>
 
   <div class="upload-dropzone" id="upload-dropzone" tabindex="0" role="button">
@@ -70,6 +95,19 @@
       <button class="btn" id="paused-skip" type="button"></button>
     </div>
   </div>
+
+  <div class="msg" id="listing-message" hidden></div>
+
+  <table class="upload-list listing-groups" id="listing-groups" hidden>
+    <thead><tr>
+      <th>#</th>
+      <th>SKU</th>
+      <th>{{ "Photos" if management_ui else "图片" }}</th>
+      <th>{{ "Preview (last = QR photo)" if management_ui else "预览（最后一张是二维码照片）" }}</th>
+      <th>{{ "Product" if management_ui else "商品" }}</th>
+    </tr></thead>
+    <tbody id="listing-groups-body"></tbody>
+  </table>
 
   <div class="overall-progress" aria-label="overall upload progress"><span id="overall-progress-bar"></span></div>
   <div class="muted upload-summary" id="upload-summary">{{ "No images selected." if management_ui else "尚未选择图片。" }}</div>
@@ -114,8 +152,33 @@
     "background": "Paused while this page is in the background" if management_ui else "页面在后台，回来后自动继续",
     "offline": "Waiting for the network" if management_ui else "等待网络恢复",
     "checking": "Checking Shopify processing…" if management_ui else "正在确认 Shopify 处理结果…",
-    "processFailed": "Shopify could not process this image. Retrying it puts it at the end." if management_ui else "Shopify 处理这张图失败。用“重试失败图片”重传，会排在最后。"
+    "processFailed": "Shopify could not process this image. Retrying it puts it at the end." if management_ui else "Shopify 处理这张图失败。用“重试失败图片”重传，会排在最后。",
+    "qrPhoto": "QR photo · not uploaded" if management_ui else "二维码照片 · 不上传",
+    "reading": "Reading QR codes" if management_ui else "正在识别二维码",
+    "groups": "products" if management_ui else "个商品",
+    "noLib": "Could not load the QR reader. Reload the page." if management_ui else "二维码识别组件没加载出来，请刷新页面再试。",
+    "trailing": "photos at the end have no QR photo after them. Every bag's photos must be followed by its QR photo." if management_ui else "张图片后面没有二维码照片。每个包的图片后面都要跟一张它的二维码照片。",
+    "emptyGroup": "QR photo with no product photos before it" if management_ui else "这张二维码照片前面没有商品图",
+    "repeatSku": "This SKU appears more than once in this batch" if management_ui else "这个 SKU 在这批里出现了不止一次",
+    "unreadable": "These photos could not be opened, so a QR code in them cannot be read:" if management_ui else "这些图片打不开，无法识别里面的二维码：",
+    "tooBigPx": "photos are over 20 megapixels, which Shopify does not accept. On the iPhone: Settings → Camera → Formats → Photo Mode → 12 MP." if management_ui else "张图片超过 2000 万像素，Shopify 不收。iPhone 可在「设置 → 相机 → 格式 → 照片模式」选 12MP。",
+    "fixFirst": "Fix the problems above first (clear the list and choose the photos again)." if management_ui else "请先解决上面的问题（清空列表、重新选择图片）。",
+    "oddCount": "Many more photos than usual: a QR photo may have been missed" if management_ui else "图片数比别的组多很多：可能漏识别了一张二维码照片",
+    "checkingSkus": "Checking the SKUs on Shopify…" if management_ui else "正在 Shopify 上核对 SKU…",
+    "alreadyTitle": "Stopped: these SKUs are already on Shopify. Nothing was uploaded." if management_ui else "已停止：这些 SKU 已经在 Shopify 上出现过，什么都没有上传。",
+    "stoppedTitle": "Stopped: this SKU is already on Shopify. The remaining photos and products were not uploaded." if management_ui else "已停止：这个 SKU 已经在 Shopify 上出现过。后面的图片和商品都没有再上传。",
+    "notInSystem": "Not found in Bag Radar (the product is still created)" if management_ui else "系统里找不到这个 SKU（仍会创建商品）",
+    "stopped": "Stopped" if management_ui else "已停止",
+    "lWaiting": "Waiting for its photos" if management_ui else "等图片上传",
+    "lCreating": "Creating the product…" if management_ui else "正在创建商品…",
+    "lProcessing": "Shopify is still processing the photos…" if management_ui else "Shopify 还在处理图片…",
+    "lDone": "Created (draft)" if management_ui else "已创建（草稿）",
+    "lOpen": "Open in Shopify" if management_ui else "在 Shopify 打开",
+    "lPhotosFailed": "Some photos failed: retry them to create the product" if management_ui else "有图片失败：重试失败图片后会再创建",
+    "lFailed": "Not created" if management_ui else "没有创建"
   })|tojson }};
+  const checkSkusEndpoint = {{ url_for("shopify_files_bulk_upload_check_skus")|tojson }};
+  const createListingEndpoint = {{ url_for("shopify_files_bulk_upload_create_listing")|tojson }};
   const stageEndpoint = {{ url_for("shopify_files_bulk_upload_stage")|tojson }};
   const completeEndpoint = {{ url_for("shopify_files_bulk_upload_complete")|tojson }};
   const statusEndpoint = {{ url_for("shopify_files_bulk_upload_status")|tojson }};
@@ -146,7 +209,7 @@
     entry.statusCell.textContent = entry.message;
     entry.statusCell.className = entry.state === "success"
       ? "upload-ok"
-      : (entry.state === "failed" ? "upload-failed" : "upload-processing");
+      : (entry.state === "failed" ? "upload-failed" : (entry.state === "qr" ? "upload-qr" : "upload-processing"));
   }
 
   function updateSummary() {
@@ -158,10 +221,13 @@
     overallBar.style.width = `${average}%`;
     summary.textContent = entries.length
       ? `${entries.length} ${ui.selected} · ${success} ${ui.success} · ${failed} ${ui.failed}`
+        + (listingMode() && groups.length ? ` · ${groups.length} ${ui.groups}` : "")
       : ui.none;
     const pending = entries.some(entry => entry.state === "pending");
-    startButton.disabled = running || !pending;
-    retryButton.disabled = running || failed === 0;
+    const listingsBlocked = listingMode() && (analysing || listingProblems().length > 0);
+    startButton.disabled = running || !pending || listingsBlocked;
+    const failedListings = groups.some(group => group.listing.state === "failed");
+    retryButton.disabled = running || (failed === 0 && !failedListings);
     clearButton.disabled = running || entries.length === 0;
     table.hidden = entries.length === 0;
   }
@@ -189,7 +255,7 @@
       tbody.appendChild(row);
 
       const entry = {
-        file, key, progressBar, statusCell,
+        file, key, progressBar, statusCell, invalid: !(validType && validSize),
         progress: validType && validSize ? 0 : 100,
         state: validType && validSize ? "pending" : "failed",
         message: !validType ? ui.badType : (!validSize ? ui.tooLarge : ui.waiting)
@@ -200,6 +266,7 @@
     }
     input.value = "";
     updateSummary();
+    if (listingMode()) analyse();
   }
 
   async function postJson(url, payload) {
@@ -212,6 +279,8 @@
     try { data = await response.json(); } catch (_) {}
     if (!response.ok || !data.ok) {
       const error = new Error(data.message || `HTTP ${response.status}`);
+      error.code = data.code || "";
+      error.data = data;
       error.ambiguous = !data.message;     // e.g. a gateway timeout: the outcome is unknown
       throw error;
     }
@@ -402,12 +471,450 @@
     }
   }
 
+  // ---------------------------------------------------------------- 同时创建商品
+  // Each bag: its photos, then a photo of its QR tag (luxuryevermore.com/<SKU>). The QR photos are
+  // read here, in the browser, and are not uploaded. After all photos of a bag are in Shopify Files,
+  // the server creates its draft product (title = SKU, variant SKU = SKU), photos in the same order.
+  const makeListings = document.getElementById("make-listings");
+  const listingMessage = document.getElementById("listing-message");
+  const groupsTable = document.getElementById("listing-groups");
+  const groupsBody = document.getElementById("listing-groups-body");
+  const SKU7 = /^[A-Z0-9]{7}$/;
+  let groups = [];                 // [{sku, photos: [entry], qr: entry, listing: {state, message, url}}]
+  let trailing = [];               // photos after the last QR photo
+  let analysing = false;
+  let aborted = false;
+  let listingChain = Promise.resolve();
+  const listingMode = () => makeListings.checked;
+  const esc = text => String(text ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+
+  // Our tags: https://luxuryevermore.com/<SKU> (a bare 7-character SKU is accepted too). Any other QR
+  // code in a photo (a brand card, a receipt…) is ignored, so it cannot be taken for a bag's tag.
+  function skuFromText(text) {
+    const value = String(text || "").trim();
+    if (!value) return null;
+    if (SKU7.test(value.toUpperCase())) return value.toUpperCase();
+    try {
+      const url = new URL(value.includes("://") ? value : "https://" + value);
+      if (!/(^|\.)luxuryevermore\.com$/i.test(url.hostname)) return null;
+      const parts = url.pathname.split("/").filter(Boolean);
+      const last = (parts[parts.length - 1] || "").toUpperCase();
+      if (parts.length === 1 && SKU7.test(last)) return last;
+    } catch (_) {}
+    return null;
+  }
+
+  // QR reading. Photos are taken casually: the tag can be anywhere, small, tilted, rotated or a bit
+  // blurred. ZXing (WebAssembly) reads the full-resolution photo and finds such codes; on a test set of
+  // 40 hard photos it read 39 (jsQR on a downscaled photo, used before: 28). jsQR, run on the whole
+  // photo and on overlapping quarters, is only the fallback for when ZXing cannot be loaded.
+  const ZXING = "https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.9/dist/iife/reader/index.js";
+  // iPhone photos are HEIC, which Chrome on Windows cannot open. libheif (WebAssembly) decodes them here,
+  // in a few background workers at once, only to read the QR code and draw thumbnails: the file uploaded
+  // to Shopify is still the original HEIC, untouched (Shopify accepts HEIC), so nothing is lost.
+  const LIBHEIF = "https://cdn.jsdelivr.net/npm/libheif-js@1.23.7/libheif-wasm/libheif-bundle.js";
+  const SHOPIFY_MAX_PIXELS = 20000000;           // Shopify refuses images over 20 MP
+  const SHOPIFY_MAX_SIDE = 4472;
+  const JSQR = "https://unpkg.com/jsqr@1.4.0/dist/jsQR.js";
+  const scripts = {};
+  function loadScript(src, ready) {
+    if (ready()) return Promise.resolve(true);
+    if (!scripts[src]) scripts[src] = new Promise(resolve => {
+      const script = document.createElement("script");
+      script.src = src;
+      script.onload = () => resolve(ready());
+      script.onerror = () => { delete scripts[src]; resolve(false); };
+      document.head.appendChild(script);
+    });
+    return scripts[src];
+  }
+  let zxingOk = false;
+  async function loadReaders() {
+    zxingOk = await loadScript(ZXING, () => !!(window.ZXingWASM && window.ZXingWASM.readBarcodes));
+    if (zxingOk) {
+      try { await window.ZXingWASM.readBarcodes(new ImageData(8, 8), {formats: ["QRCode"]}); }   // loads the .wasm
+      catch (_) { zxingOk = false; }
+    }
+    const jsqrOk = await loadScript(JSQR, () => typeof window.jsQR === "function");
+    return zxingOk || jsqrOk || !!detector;
+  }
+  const detector = (() => {
+    try { return "BarcodeDetector" in window ? new window.BarcodeDetector({formats: ["qr_code"]}) : null; }
+    catch (_) { return null; }
+  })();
+
+  function drawScaled(bitmap, maxSide, crop) {
+    const [sx, sy, sw, sh] = crop || [0, 0, bitmap.width, bitmap.height];
+    const scale = Math.min(1, maxSide / Math.max(sw, sh));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(sw * scale));
+    canvas.height = Math.max(1, Math.round(sh * scale));
+    const ctx = canvas.getContext("2d", {willReadFrequently: true});
+    ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+    return {canvas, ctx};
+  }
+
+  // All QR texts found in a photo (a photo may show more than one code).
+  async function qrTexts(entry, bitmap, pixels) {
+    const texts = [];
+    if (zxingOk) {
+      try {
+        // A photo the browser can open is given as is; a decoded HEIC as its full-resolution pixels.
+        const source = pixels || entry.file;
+        const found = await window.ZXingWASM.readBarcodes(source, {formats: ["QRCode"], tryHarder: true, maxNumberOfSymbols: 4});
+        found.forEach(r => r.text && texts.push(r.text));
+        return texts;
+      } catch (_) { /* fall through to the other readers */ }
+    }
+    if (detector) {
+      try { (await detector.detect(bitmap)).forEach(r => r.rawValue && texts.push(r.rawValue)); } catch (_) {}
+      if (texts.length) return texts;
+    }
+    if (window.jsQR) {
+      const W = bitmap.width, H = bitmap.height;
+      const views = [[1600, null, "dontInvert"], [1000, null, "attemptBoth"]];
+      for (const fy of [0, 0.25, 0.5]) for (const fx of [0, 0.25, 0.5]) {   // overlapping quarters, near full resolution
+        views.push([1400, [Math.round(W * fx), Math.round(H * fy), Math.round(W / 2), Math.round(H / 2)], "dontInvert"]);
+      }
+      for (const [side, crop, inversion] of views) {
+        const {canvas, ctx} = drawScaled(bitmap, side, crop);
+        const code = window.jsQR(ctx.getImageData(0, 0, canvas.width, canvas.height).data,
+                                 canvas.width, canvas.height, {inversionAttempts: inversion});
+        if (code && code.data) { texts.push(code.data); if (skuFromText(code.data)) break; }
+      }
+    }
+    return texts;
+  }
+
+  const looksHeic = file => /\.(heic|heif)$/i.test(file.name) || /image\/hei[cf]/i.test(file.type || "");
+
+  const HEIC_WORKER = `
+    importScripts(${JSON.stringify(LIBHEIF)});
+    const lib = typeof libheif === "function" ? libheif() : libheif;
+    onmessage = async event => {
+      const {id, file} = event.data;
+      let decoder = null, images = [];
+      try {
+        decoder = new lib.HeifDecoder();
+        images = decoder.decode(new Uint8Array(await file.arrayBuffer()));
+        if (!images.length) throw new Error("no image in the file");
+        const image = images.find(i => i.is_primary && i.is_primary()) || images[0];
+        const width = image.get_width(), height = image.get_height();
+        const data = new ImageData(width, height);
+        for (let i = 3; i < data.data.length; i += 4) data.data[i] = 255;
+        await new Promise((resolve, reject) => image.display(data, out => out ? resolve() : reject(new Error("decode failed"))));
+        postMessage({id, width, height, buffer: data.data.buffer}, [data.data.buffer]);
+      } catch (error) {
+        postMessage({id, error: String((error && error.message) || error)});
+      } finally {
+        images.forEach(i => { try { i.free(); } catch (_) {} });
+        try { if (decoder && decoder.decoder) lib.heif_context_free(decoder.decoder); } catch (_) {}
+      }
+    };`;
+  const HEIC_WORKERS = Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 2) - 1));
+  let heicPool = null;                // [{worker, busy}] ; false = workers unavailable
+  const heicWaiting = [];             // jobs waiting for a free worker
+  const heicJobs = {};
+  let heicJobId = 0;
+  function heicWorkers() {
+    if (heicPool !== null) return heicPool;
+    try {
+      const url = URL.createObjectURL(new Blob([HEIC_WORKER], {type: "application/javascript"}));
+      heicPool = Array.from({length: HEIC_WORKERS}, () => {
+        const slot = {worker: new Worker(url), busy: false};
+        slot.worker.onmessage = event => {
+          const job = heicJobs[event.data.id];
+          delete heicJobs[event.data.id];
+          slot.busy = false;
+          if (job) event.data.error ? job.reject(new Error(event.data.error))
+            : job.resolve(new ImageData(new Uint8ClampedArray(event.data.buffer), event.data.width, event.data.height));
+          nextHeicJob();
+        };
+        slot.worker.onerror = event => {            // e.g. the decoder could not be downloaded
+          event.preventDefault();
+          Object.keys(heicJobs).forEach(id => { if (heicJobs[id].slot === slot) { heicJobs[id].reject(new Error("worker")); delete heicJobs[id]; } });
+          slot.busy = false; slot.broken = true;
+          nextHeicJob();
+        };
+        return slot;
+      });
+    } catch (_) { heicPool = false; }
+    return heicPool;
+  }
+  function nextHeicJob() {
+    const pool = heicPool || [];
+    while (heicWaiting.length) {
+      const slot = pool.find(s => !s.busy && !s.broken);
+      if (!slot) { if (pool.every(s => s.broken)) heicWaiting.splice(0).forEach(job => job.reject(new Error("worker"))); return; }
+      const job = heicWaiting.shift();
+      slot.busy = true; job.slot = slot; heicJobs[job.id] = job;
+      slot.worker.postMessage({id: job.id, file: job.file});
+    }
+  }
+  function decodeHeic(file) {
+    if (!heicWorkers()) return Promise.reject(new Error("worker"));
+    return new Promise((resolve, reject) => { heicWaiting.push({id: ++heicJobId, file, resolve, reject}); nextHeicJob(); });
+  }
+  async function decodeHeicHere(file) {             // fallback: in the page itself (slower)
+    if (!(await loadScript(LIBHEIF, () => typeof window.libheif !== "undefined"))) throw new Error("libheif");
+    const lib = typeof window.libheif === "function" ? window.libheif() : window.libheif;
+    const decoder = new lib.HeifDecoder();
+    const images = decoder.decode(new Uint8Array(await file.arrayBuffer()));
+    try {
+      const image = images.find(i => i.is_primary && i.is_primary()) || images[0];
+      const data = new ImageData(image.get_width(), image.get_height());
+      for (let i = 3; i < data.data.length; i += 4) data.data[i] = 255;
+      await new Promise((resolve, reject) => image.display(data, out => out ? resolve() : reject(new Error("decode"))));
+      return data;
+    } finally {
+      images.forEach(i => { try { i.free(); } catch (_) {} });
+    }
+  }
+
+  // -> {bitmap, pixels (ImageData, for a decoded HEIC), native (the browser opened the file itself)} or null
+  async function openImage(file) {
+    try { return {bitmap: await createImageBitmap(file), native: true}; } catch (_) {}
+    if (!looksHeic(file)) return null;
+    let pixels = null;
+    try { pixels = await decodeHeic(file); }
+    catch (_) { try { pixels = await decodeHeicHere(file); } catch (_) { return null; } }
+    return {bitmap: await createImageBitmap(pixels), pixels, native: false};
+  }
+
+  async function readEntry(entry) {
+    entry.analysed = true;
+    entry.sku = null; entry.qrText = null; entry.unreadable = false; entry.tooBig = false;
+    const opened = await openImage(entry.file);
+    if (!opened) { entry.unreadable = true; return; }
+    const {bitmap, native, pixels} = opened;
+    entry.pixels = [bitmap.width, bitmap.height];
+    entry.tooBig = bitmap.width * bitmap.height > SHOPIFY_MAX_PIXELS || Math.max(bitmap.width, bitmap.height) > SHOPIFY_MAX_SIDE;
+    try {
+      const texts = await qrTexts(entry, bitmap, native ? null : pixels);
+      entry.qrText = texts[0] || null;
+      for (const text of texts) { const sku = skuFromText(text); if (sku) { entry.sku = sku; entry.qrText = text; break; } }
+      const {canvas} = drawScaled(bitmap, 120);
+      entry.thumb = await new Promise(resolve => canvas.toBlob(b => resolve(b ? URL.createObjectURL(b) : ""), "image/jpeg", 0.7));
+    } finally {
+      bitmap.close && bitmap.close();
+    }
+  }
+
+  async function analyse() {
+    if (analysing) return;
+    analysing = true;
+    updateSummary();
+    try {
+      if (!(await loadReaders())) { showListingMessage(ui.noLib, "alert"); return; }
+      const todo = entries.filter(entry => !entry.analysed);
+      let next = 0, done = 0;
+      const lanes = todo.some(entry => looksHeic(entry.file)) ? HEIC_WORKERS + 1 : 1;
+      await Promise.all(Array.from({length: Math.min(lanes, todo.length)}, async () => {
+        while (next < todo.length) {
+          const entry = todo[next++];
+          await readEntry(entry);
+          done++;
+          summary.textContent = `${ui.reading} ${done}/${todo.length}…`;
+          overallBar.style.width = `${Math.round((done / todo.length) * 100)}%`;
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
+      }));
+    } finally {
+      analysing = false;
+      regroup();
+    }
+  }
+
+  function setQrState(entry, isQr) {
+    if (isQr && entry.state === "pending") {
+      entry.state = "qr"; entry.progress = 100; entry.message = `${ui.qrPhoto} (${entry.sku})`; updateRow(entry);
+    } else if (!isQr && entry.state === "qr") {
+      entry.state = "pending"; entry.progress = 0; entry.message = ui.waiting; updateRow(entry);
+    }
+  }
+
+  function regroup() {
+    groups = []; trailing = [];
+    if (listingMode()) {
+      let current = [];
+      for (const entry of entries) {
+        if (entry.sku && entry.state !== "success") {
+          groups.push({sku: entry.sku, photos: current, qr: entry, listing: {state: "waiting", message: ui.lWaiting}});
+          setQrState(entry, true);
+          current = [];
+        } else if (!entry.invalid) {
+          current.push(entry);
+        }
+      }
+      trailing = current;
+    } else {
+      entries.forEach(entry => setQrState(entry, false));
+    }
+    renderGroups();
+    updateSummary();
+  }
+
+  function listingProblems() {
+    if (!listingMode()) return [];
+    const problems = [];
+    if (trailing.length) problems.push(`${trailing.length} ${ui.trailing}`);
+    const unreadable = entries.filter(entry => entry.unreadable);
+    if (unreadable.length) problems.push(`${ui.unreadable} ${unreadable.slice(0, 5).map(e => e.file.name).join(", ")}${unreadable.length > 5 ? " …" : ""}`);
+    const tooBig = entries.filter(entry => entry.tooBig && entry.state !== "qr" && entry.state !== "success");
+    if (tooBig.length) problems.push(`${tooBig.length} ${ui.tooBigPx} (${tooBig[0].file.name}: ${tooBig[0].pixels.join("×")})`);
+    groups.forEach((group, i) => {
+      if (!group.photos.length) problems.push(`#${i + 1} ${group.sku}: ${ui.emptyGroup}`);
+    });
+    const seen = new Set();
+    groups.forEach(group => { if (seen.has(group.sku)) problems.push(`${group.sku}: ${ui.repeatSku}`); seen.add(group.sku); });
+    return problems;
+  }
+
+  function showListingMessage(html, kind) {
+    listingMessage.hidden = !html;
+    listingMessage.className = `msg ${kind === "alert" ? "listing-alert" : (kind === "warn" ? "listing-warn" : "")}`;
+    listingMessage.innerHTML = html || "";
+    if (html) listingMessage.scrollIntoView({block: "nearest", behavior: "smooth"});
+  }
+
+  function renderGroups() {
+    groupsTable.hidden = !listingMode() || !groups.length;
+    const counts = groups.map(group => group.photos.length).sort((a, b) => a - b);
+    const median = counts.length ? counts[Math.floor(counts.length / 2)] : 0;
+    groupsBody.innerHTML = groups.map((group, i) => {
+      const thumbs = group.photos.slice(0, 3).map(entry => entry.thumb ? `<img src="${entry.thumb}" alt="">` : "")
+        .join("") + (group.photos.length > 3 ? `<span class="muted">…</span>` : "")
+        + (group.qr.thumb ? `<img class="qr-thumb" src="${group.qr.thumb}" alt="">` : "");
+      const odd = counts.length >= 3 && group.photos.length >= Math.max(median * 1.6, median + 2)
+        ? `<span class="odd">${esc(ui.oddCount)}</span>` : "";
+      const l = group.listing;
+      const cls = l.state === "done" ? "upload-ok" : (l.state === "failed" || l.state === "stopped" ? "upload-failed" : "upload-processing");
+      const link = l.url ? ` · <a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(ui.lOpen)}</a>` : "";
+      const note = group.note ? `<span class="odd">${esc(group.note)}</span>` : "";
+      return `<tr><td>${i + 1}</td><td class="sku">${esc(group.sku)}${note}</td><td>${group.photos.length}${odd}</td>
+        <td><div class="thumbs">${thumbs}</div></td><td class="${cls}">${esc(l.message)}${link}</td></tr>`;
+    }).join("");
+    const problems = listingProblems();
+    if (listingMode() && problems.length && !analysing) {
+      showListingMessage(`${problems.map(p => `<div>• ${esc(p)}</div>`).join("")}<div class="muted" style="margin-top:6px;">${esc(ui.fixFirst)}</div>`, "alert");
+    } else if (listingMode() && !aborted && listingMessage.dataset.kind !== "keep") {
+      showListingMessage("", "");
+    }
+  }
+
+  function setListing(group, state, message, url) {
+    group.listing = {state, message, url: url || group.listing.url || ""};
+    renderGroups();
+    updateSummary();
+  }
+
+  function stopEverything(html) {
+    aborted = true;
+    listingMessage.dataset.kind = "keep";
+    showListingMessage(html, "alert");
+    entries.filter(entry => entry.state === "pending" || entry.state === "uploading").forEach(entry => {
+      if (entry.state === "pending") { entry.message = ui.stopped; updateRow(entry); }
+    });
+    groups.filter(group => group.listing.state === "waiting").forEach(group => { group.listing = {state: "stopped", message: ui.stopped}; });
+    renderGroups();
+    notifyChanged();
+  }
+
+  function existingHtml(title, existing) {
+    const rows = Object.entries(existing).map(([sku, product]) =>
+      `<div>• <b>${esc(sku)}</b> — ${esc(product.title || "")} (${esc(product.status || "")})`
+      + (product.admin_url ? ` · <a href="${esc(product.admin_url)}" target="_blank" rel="noopener">${esc(ui.lOpen)}</a>` : "") + `</div>`);
+    return `<b>${esc(title)}</b>${rows.join("")}`;
+  }
+
+  // Before anything is uploaded: no SKU of this batch may already be on Shopify.
+  async function precheck() {
+    const skus = groups.filter(group => group.listing.state !== "done").map(group => group.sku);
+    if (!skus.length) return true;
+    summary.textContent = ui.checkingSkus;
+    const result = await postJson(checkSkusEndpoint, {skus});
+    const existing = result.existing || {};
+    if (Object.keys(existing).length) {
+      stopEverything(existingHtml(ui.alreadyTitle, existing));
+      return false;
+    }
+    const unknown = new Set(result.not_in_system || []);
+    groups.forEach(group => { group.note = unknown.has(group.sku) ? ui.notInSystem : ""; });
+    renderGroups();
+    return true;
+  }
+
+  const groupReady = group => group.photos.every(entry => entry.state === "success" && entry.fileId);
+  const groupBroken = group => group.photos.some(entry => entry.state === "failed");
+
+  // Called whenever an image finishes: products are created one after another, in group order.
+  function queueListings() {
+    for (const group of groups) {
+      if (aborted || group.listing.state !== "waiting" || group.queued) continue;
+      if (groupBroken(group) && !group.photos.some(entry => entry.state === "pending" || entry.state === "uploading")) {
+        setListing(group, "waiting", ui.lPhotosFailed);
+        continue;
+      }
+      if (!groupReady(group)) continue;
+      group.queued = true;
+      listingChain = listingChain.then(() => createListing(group));
+    }
+  }
+
+  async function createListing(group) {
+    if (aborted) { group.queued = false; return; }
+    setListing(group, "creating", ui.lCreating);
+    const body = {sku: group.sku, file_ids: group.photos.map(entry => entry.fileId), retry: false};
+    let lastError = null;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await whenUsable(null);
+      try {
+        const created = await postJson(createListingEndpoint, body);
+        group.queued = false;
+        setListing(group, "done", ui.lDone, created.admin_url);
+        return;
+      } catch (error) {
+        lastError = error;
+        if (error.code === "duplicate") {
+          group.queued = false;
+          setListing(group, "failed", ui.stopped);
+          stopEverything(existingHtml(ui.stoppedTitle, {[group.sku]: (error.data && error.data.product) || {}}));
+          return;
+        }
+        if (error.code === "not_ready") { setListing(group, "creating", ui.lProcessing); await sleep(5000); continue; }
+        if (error instanceof TypeError || error.ambiguous) { body.retry = true; await sleep(3000); continue; }
+        break;                                   // a clear refusal: retrying will not help
+      }
+    }
+    group.queued = false;
+    setListing(group, "failed", `${ui.lFailed}: ${lastError?.message || ui.network}`);
+  }
+
+  makeListings.addEventListener("change", () => {
+    if (running) { makeListings.checked = !makeListings.checked; return; }
+    aborted = false;
+    listingMessage.dataset.kind = "";
+    showListingMessage("", "");
+    if (listingMode()) analyse(); else regroup();
+  });
+
   async function runQueue() {
     if (running) return;
     const queue = entries.filter(entry => entry.state === "pending");
-    if (!queue.length) return;
+    const listings = listingMode();
+    if (listings && (analysing || listingProblems().length)) return;
+    if (!queue.length && !(listings && groups.some(group => group.listing.state === "waiting"))) return;
     running = true;
     updateSummary();
+    if (listings) {
+      aborted = false;
+      listingMessage.dataset.kind = "";
+      showListingMessage("", "");
+      let fine = false;
+      try { fine = await precheck(); }
+      catch (error) { showListingMessage(esc(error.message || ui.network), "alert"); }
+      if (!fine) { running = false; updateSummary(); return; }
+    }
     try {
       if (navigator.wakeLock) wakeLock = await navigator.wakeLock.request("screen");
     } catch (_) {}
@@ -417,7 +924,7 @@
     let finished = 0;         // images already created in Shopify (or skipped), in order
 
     async function transferWorker() {
-      while (nextTransfer < queue.length) {
+      while (nextTransfer < queue.length && !aborted) {
         if (!pageUsable()) { await whenUsable(null); continue; }
         if (nextTransfer - finished >= LOOKAHEAD) { await changed(); continue; }
         const entry = queue[nextTransfer++];
@@ -431,7 +938,9 @@
 
     async function registerInOrder() {
       for (const entry of queue) {
-        while (!entry.transfer) await changed();
+        if (aborted) break;
+        while (!entry.transfer && !aborted) await changed();
+        if (aborted) break;
         const sent = await entry.transfer;
         // upload = the staged copy this image will be created from (null: stage again)
         let upload = sent.ok ? {token: sent.token, at: sent.at, sent: false} : null;
@@ -462,6 +971,7 @@
         }
         finished++;
         notifyChanged();
+        if (listings) queueListings();
       }
     }
 
@@ -470,6 +980,10 @@
       ...Array.from({length: Math.min(PARALLEL_TRANSFERS, queue.length)}, transferWorker)
     ]);
     await confirmProcessing(queue);
+    if (listings) {
+      queueListings();
+      await listingChain;
+    }
     running = false;
     if (wakeLock) { try { await wakeLock.release(); } catch (_) {} wakeLock = null; }
     updateSummary();
@@ -491,11 +1005,19 @@
   retryButton.addEventListener("click", () => {
     entries.filter(entry => entry.state === "failed" && allowedExtensions.test(entry.file.name) && entry.file.size > 0 && entry.file.size <= 20000000)
       .forEach(entry => { entry.state = "pending"; entry.progress = 0; entry.message = ui.waiting; updateRow(entry); });
+    groups.filter(group => group.listing.state === "failed" || group.listing.state === "stopped")
+      .forEach(group => { group.listing = {state: "waiting", message: ui.lWaiting}; });
+    entries.filter(entry => entry.message === ui.stopped && entry.state === "pending")
+      .forEach(entry => { entry.message = ui.waiting; updateRow(entry); });
+    renderGroups();
     updateSummary();
     runQueue();
   });
   clearButton.addEventListener("click", () => {
-    entries.length = 0; fileKeys.clear(); tbody.replaceChildren(); updateSummary();
+    entries.forEach(entry => entry.thumb && URL.revokeObjectURL(entry.thumb));
+    entries.length = 0; fileKeys.clear(); tbody.replaceChildren();
+    aborted = false; listingMessage.dataset.kind = ""; showListingMessage("", "");
+    regroup();
   });
 })();
 </script>

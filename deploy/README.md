@@ -34,13 +34,14 @@ bash deploy/deploy.sh
    - 换上新的 nginx 配置（旧配置备份在 `/etc/nginx/le-backup-日期/`；新配置没通过检查会自动恢复）
    - 问你是否停掉旧的 `start_debug.py` 改用 Docker（先构建好再切换，网站只停几十秒）
 4. `.env` 里加一行 `TOOLS_URL=https://tools.bagradar.com`，再运行一次 `bash deploy/deploy.sh --no-pull`。
+5. 阿里云 OSS 的跨域设置（CORS）里，来源加上 `https://tools.bagradar.com`，否则工具台的扫码拍照、批量上身图上传会失败。
 
 不加第 4 步，系统就照旧是一个站（所有功能都在 bagradar.com），其它都已经是新方式。
 
 ## 换一台服务器
 
 1. 新服务器（Ubuntu 22.04 或更新）上 `git clone https://github.com/mingchuantian/Luxury-Evermore-Management-System.git`
-2. 把你保存的 `.env` 放进项目文件夹
+2. 把你保存的 `.env` 放进项目文件夹；旧服务器上的 `data/` 文件夹（预约照片等）也整个拷过来，放在同一位置
 3. MongoDB Atlas → Network Access 里加上新服务器的 IP（不加的话程序连不上数据库）
 4. 域名后台把 `@` 和 `tools` 两条 A 记录改成新服务器的 IP，等几分钟生效
 5. `bash deploy/setup-server.sh`（会自动装 Docker、nginx、证书，并启动程序）

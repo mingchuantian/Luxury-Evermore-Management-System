@@ -31,6 +31,9 @@ if ss -ltnp 2>/dev/null | grep -q ':5001 ' && ! $DC ps --status running 2>/dev/n
 fi
 
 say "3/4 启动"
+# data/: files kept on the server (appointment photos…). The program in the container runs as uid 1000.
+mkdir -p data
+[ "$(stat -c %u data)" = "1000" ] || sudo chown -R 1000:1000 data
 $DC up -d --remove-orphans
 
 say "4/4 检查网站"

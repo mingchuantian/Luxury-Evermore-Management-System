@@ -12,3 +12,4 @@ deploy
 *.ipynb
 *.log
 start_debug.py
+data

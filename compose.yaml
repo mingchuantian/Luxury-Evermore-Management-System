@@ -6,6 +6,7 @@ services:
     image: bagradar-web
     volumes:
       - ./.env:/app/.env:ro            # read by app.py itself (exactly as written, `$` kept)
+      - ./data:/app/data               # files kept on the server (appointment photos…); survives rebuilds
     ports:
       - "127.0.0.1:5001:5001"          # only nginx on this server can reach it
     restart: unless-stopped            # comes back after a crash or a server restart

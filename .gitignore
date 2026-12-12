@@ -181,3 +181,6 @@ cython_debug/
 .cursorindexingignore
 # Historical business data: never commit (contains customer and pricing data)
 old_data_import/
+
+# Files kept on the server (appointment photos…) — never committed
+/data/

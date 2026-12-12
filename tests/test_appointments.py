@@ -165,63 +165,96 @@ class ReminderTests(Base):
         self.assertEqual(self.sent, [])
 
 
-class FakeStore:
-    def __init__(self):
-        self.objects, self.deleted = {}, []
-
-    def put_url(self, key, content_type):
-        return f"https://oss.test/{key}?put"
-
-    def get_url(self, key, process=None):
-        return f"https://oss.test/{key}?p={process or ''}"
-
-    def exists(self, key):
-        return key in self.objects
-
-    def delete(self, key):
-        self.deleted.append(key)
-        self.objects.pop(key, None)
-
-    def configuration_error(self):
-        return None
+def jpeg_bytes(width=1200, height=800):
+    import io
+    from PIL import Image
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (200, 120, 40)).save(buffer, "JPEG")
+    return buffer.getvalue()
 
 
-class PhotoTests(Base):
+class LocalDataDir:
+    """Photos go to a temporary data folder during the test."""
+
+    def setUp(self):
+        import os
+        import tempfile
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = patch.dict(os.environ, {"DATA_DIR": self.tmp.name})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+        super().tearDown()
+
+
+class PhotoTests(LocalDataDir, Base):
     def test_add_list_remove_and_delete_with_appointment(self):
-        store = FakeStore()
+        import io
+        from pathlib import Path
+        from luxury_app import local_files
         item = self.add()
-        plan = ap.plan_photo(self.coll, store, item["id"], "WhatsApp 1.PNG", "image/png", 300_000)
-        self.assertTrue(plan["key"].startswith(f"item-media/_appointments/{item['id']}/"))
-        self.assertTrue(plan["key"].endswith(".png"))
-        with self.assertRaises(ap.AppointmentError):          # not uploaded yet
-            ap.add_photo(self.coll, store, item["id"], plan["key"])
-        store.objects[plan["key"]] = b"x"
-        ap.add_photo(self.coll, store, item["id"], plan["key"], by="Yen")
-        ap.add_photo(self.coll, store, item["id"], plan["key"], by="Yen")     # same photo twice: kept once
-        with self.assertRaises(ap.AppointmentError):          # someone else's folder
-            ap.add_photo(self.coll, store, item["id"], "item-media/ABC/model/x.jpg")
+        key = ap.save_photo(self.coll, item["id"], "WhatsApp 1.PNG", "image/png", io.BytesIO(b"png"), by="Yen")
+        self.assertTrue(key.startswith(f"appointments/{item['id']}/"))
+        self.assertTrue(key.endswith("-WhatsApp-1.png"))
+        self.assertEqual((Path(self.tmp.name) / key).read_bytes(), b"png")
         ap.photos_added(self.coll, item["id"], 1, by="Yen")
         self.assertEqual(self.sent[-1][0], "📷 1 photo added by Yen")
-        listed = ap.list_appointments(self.coll, now=utc("2026-12-06 10:00"), store=store)[0]
-        self.assertEqual(len(listed["photos"]), 1)
-        self.assertIn("image/resize", listed["photos"][0]["thumb"])
+        url = lambda k, size: f"/p/{k}?size={size}"
+        listed = ap.list_appointments(self.coll, now=utc("2026-12-06 10:00"), photo_url=url)[0]
+        self.assertEqual(listed["photos"], [{"key": key, "thumb": f"/p/{key}?size=thumb",
+                                             "preview": f"/p/{key}?size=preview",
+                                             "original": f"/p/{key}?size=original", "by": "Yen"}])
         self.assertEqual(listed["updated_by"], "Yen")
-        for bad in [("a.pdf", "application/pdf", 10), ("big.jpg", "image/jpeg", 50_000_000)]:
+        for bad in [("a.pdf", "application/pdf", b"x"), ("empty.jpg", "image/jpeg", b"")]:
             with self.assertRaises(ap.AppointmentError):
-                ap.plan_photo(self.coll, store, item["id"], *bad)
+                ap.save_photo(self.coll, item["id"], bad[0], bad[1], io.BytesIO(bad[2]))
+        with patch.object(ap, "MAX_PHOTO_BYTES", 10), self.assertRaises(ap.AppointmentError):
+            ap.save_photo(self.coll, item["id"], "big.jpg", "image/jpeg", io.BytesIO(b"x" * 11))
+        self.assertEqual(len(list((Path(self.tmp.name) / "appointments" / item["id"]).iterdir())), 1)  # no leftovers
 
-        ap.remove_photo(self.coll, store, item["id"], plan["key"], by="Miffy")
+        ap.remove_photo(self.coll, item["id"], key, by="Miffy")
         self.assertEqual(self.sent[-1][0], "🗑 Photo removed by Miffy")
-        self.assertEqual(store.deleted, [plan["key"]])
+        self.assertFalse(local_files.exists(key))
 
-        second = ap.plan_photo(self.coll, store, item["id"], "bag.jpg", "image/jpeg", 1000)["key"]
-        store.objects[second] = b"y"
-        ap.add_photo(self.coll, store, item["id"], second)
-        ap.delete(self.coll, item["id"], store=store)
-        self.assertIn(second, store.deleted)
+        second = ap.save_photo(self.coll, item["id"], "bag.jpg", "image/jpeg", io.BytesIO(jpeg_bytes()))
+        local_files.sized(second, "thumb")                    # a cached copy exists too
+        ap.delete(self.coll, item["id"])
+        self.assertFalse(local_files.exists(second))
+        self.assertEqual([p for p in Path(self.tmp.name).rglob("*") if p.is_file()], [])
+
+    def test_photo_missing_on_disk_is_skipped(self):
+        item = self.add()
+        self.coll.update_one({}, {"$push": {"photos": {"key": "appointments/x/gone.jpg", "at": utc("2026-12-06 10:00")}}})
+        listed = ap.list_appointments(self.coll, now=utc("2026-12-06 10:00"), photo_url=lambda k, s: k)[0]
+        self.assertEqual(listed["photos"], [])
 
 
-class RouteTests(Base):
+class LocalFileTests(LocalDataDir, unittest.TestCase):
+    def test_keys_cannot_leave_the_data_folder(self):
+        from luxury_app import local_files
+        for bad in ["../x.jpg", "a/../../x.jpg", "/etc/passwd", "a//b.jpg", ".hidden", "a/.cache", ""]:
+            with self.assertRaises(ValueError, msg=bad):
+                local_files.path_for(bad)
+            self.assertFalse(local_files.exists(bad))
+
+    def test_sizes_and_unreadable_images(self):
+        import io
+        from PIL import Image
+        from luxury_app import local_files
+        local_files.save("t/a.jpg", io.BytesIO(jpeg_bytes(3000, 1000)), 10 ** 8)
+        with Image.open(local_files.sized("t/a.jpg", "thumb")) as im:
+            self.assertEqual(im.size, (400, 133))
+        with Image.open(local_files.sized("t/a.jpg", "preview")) as im:
+            self.assertEqual(im.size, (1600, 533))
+        self.assertEqual(local_files.sized("t/a.jpg", "original"), local_files.path_for("t/a.jpg"))
+        local_files.save("t/b.heic", io.BytesIO(b"not an image"), 100)
+        self.assertEqual(local_files.sized("t/b.heic", "thumb"), local_files.path_for("t/b.heic"))
+
+
+class RouteTests(LocalDataDir, Base):
     def setUp(self):
         super().setUp()
         from luxury_app.auth import require_login
@@ -263,6 +296,37 @@ class RouteTests(Base):
         # a replaced link stops working at once
         ap.new_token(self.coll)
         self.assertEqual(self.client.get(f"/schedule/{self.token}").status_code, 404)
+
+
+    def test_photo_upload_view_and_delete(self):
+        import io
+        self.client.get(f"/schedule/{self.token}")
+        headers = {"X-CSRF-Token": self.csrf()}
+        item = self.client.post(f"/schedule/{self.token}/save", headers=headers,
+                                json={"date": "2099-01-02", "time": "15:00", "customer": "Ms Tan"}).json["item"]
+        upload = lambda data, name="bag.jpg", h=headers: self.client.post(
+            f"/schedule/{self.token}/photo-upload", headers=h, content_type="multipart/form-data",
+            data={"id": item["id"], "by": "Yen", "file": (io.BytesIO(data), name)})
+        self.assertEqual(upload(jpeg_bytes(), h={}).status_code, 400)          # CSRF required
+        self.assertEqual(upload(b"%PDF", "a.pdf").status_code, 400)
+        self.assertTrue(upload(jpeg_bytes()).json["ok"])
+        data = self.client.get(f"/schedule/{self.token}/list").json
+        self.assertTrue(data["photos_enabled"])
+        photo = data["items"][0]["photos"][0]
+        thumb = self.client.get(photo["thumb"])
+        self.assertEqual((thumb.status_code, thumb.mimetype), (200, "image/jpeg"))
+        self.assertLess(len(thumb.data), len(jpeg_bytes()))
+        thumb.close()
+        original = self.client.get(photo["original"])
+        self.assertEqual(original.data, jpeg_bytes())
+        original.close()
+        # the photo needs the secret link, and only appointment photos are served
+        self.assertEqual(self.client.get(photo["original"].replace(self.token, "wrong")).status_code, 404)
+        self.assertEqual(self.client.get(f"/schedule/{self.token}/photo/other/x.jpg").status_code, 404)
+        self.assertEqual(self.client.get(f"/schedule/{self.token}/photo/appointments/../../.env").status_code, 404)
+        self.assertTrue(self.client.post(f"/schedule/{self.token}/photo-delete", headers=headers,
+                                         json={"id": item["id"], "key": photo["key"], "by": "Yen"}).json["ok"])
+        self.assertEqual(self.client.get(photo["original"]).status_code, 404)
 
 
 if __name__ == "__main__":

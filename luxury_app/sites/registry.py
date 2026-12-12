@@ -155,7 +155,7 @@ def _inventory_check(app, d):
 
 def _shopify_files(app, d):
     from ..routes.shopify_files import register
-    register(app)
+    register(app, d.items)
 
 
 def _photo_backgrounds(app, d):
@@ -294,8 +294,10 @@ FEATURES: Tuple[Feature, ...] = (
         key="shopify_files", site=TOOLS, roles=ALL, register=_shopify_files,
         links=(NavLink("批量图传Shopify", "/shopify/files/bulk-upload", 70, title_en="Bulk Upload to Shopify"),),
         paths=("/shopify/files",),
-        modules=("routes/shopify_files.py", "shopify_files.py", "templates/shopify_files_bulk_upload.html"),
-        about="Upload many images to Shopify Files at once."),
+        modules=("routes/shopify_files.py", "shopify_files.py", "shopify_listings.py",
+                 "templates/shopify_files_bulk_upload.html"),
+        about="Upload many images to Shopify Files at once, in order. Optional: each bag's photos followed by its "
+              "QR tag photo create a draft product per bag (title and SKU = the SKU)."),
     Feature(
         key="photo_backgrounds", site=TOOLS, roles=(ADMIN,), register=_photo_backgrounds,
         # order 25: first on the tools site, so opening tools.bagradar.com lands here (not on a camera page)
@@ -318,9 +320,10 @@ FEATURES: Tuple[Feature, ...] = (
         key="appointments", site=TOOLS, roles=(ADMIN,), register=_appointments,
         links=(NavLink("客人预约", "/appointments", 100),),
         paths=("/appointments", "/schedule/"), public_paths=("/schedule/",),
-        modules=("routes/appointments.py", "appointments.py", "templates/appointments_admin.html",
-                 "templates/schedule.html"),
-        about="Client appointments: a shared schedule page behind a secret link (no login), ntfy reminders."),
+        modules=("routes/appointments.py", "appointments.py", "local_files.py",
+                 "templates/appointments_admin.html", "templates/schedule.html"),
+        about="Client appointments: a shared schedule page behind a secret link (no login), ntfy reminders; "
+              "photos are stored on the server (data/appointments/)."),
     Feature(
         key="inbox_desk", site=TOOLS, roles=(ADMIN,), register=_inbox_desk,
         links=(NavLink("客服工作台", "/inbox", 110),), paths=("=/inbox", "/inbox/w/"),

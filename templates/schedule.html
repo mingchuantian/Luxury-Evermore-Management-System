@@ -209,7 +209,7 @@
       const data = await api(`/list${tab === "past" ? "?past=1" : ""}`);
       items = data.items;
       photosEnabled = data.photos_enabled;
-      // Photo links are re-signed on every load; only redraw when something really changed.
+      // Only redraw when something really changed.
       const signature = tab + JSON.stringify(items.map(a => Object.assign({}, a, {photos: a.photos.map(p => p.key)})));
       if (signature !== lastSignature) { lastSignature = signature; draw(); }
     } catch (error) { list.innerHTML = `<div class="empty">${esc(error.message)}</div>`; lastSignature = ""; }
@@ -269,13 +269,18 @@
     while (pending.length) {
       const p = pending[0], i = done;
       button.textContent = `Uploading photo ${i + 1}/${total}…`;
-      const plan = await api("/photo-url", {id, name: p.file.name, type: p.file.type, size: p.file.size});
-      let ok = false;
-      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
-        try { ok = (await fetch(plan.url, {method: "PUT", headers: plan.headers, body: p.file})).ok; } catch (_) {}
+      // The photo goes to our own server (stored on its disk).
+      let result = null;
+      for (let attempt = 0; attempt < 3 && !(result && result.ok); attempt++) {
+        const form = new FormData();
+        form.append("id", id); form.append("by", me || ""); form.append("file", p.file, p.file.name || "photo.jpg");
+        try {
+          const response = await fetch(BASE + "/photo-upload", {method: "POST", headers: {"X-CSRF-Token": CSRF}, body: form});
+          result = await response.json().catch(() => ({ok: false, message: `Error ${response.status}`}));
+          if (!result.ok && response.status < 500) break;          // e.g. too big: retrying will not help
+        } catch (_) { result = {ok: false}; }
       }
-      if (!ok) throw new Error(`Photo ${i + 1} could not be uploaded. Please try again.`);
-      await api("/photo-done", {id, key: plan.key, by: me});
+      if (!result || !result.ok) throw new Error((result && result.message) || `Photo ${i + 1} could not be uploaded. Please try again.`);
       URL.revokeObjectURL(p.url);
       pending.shift();
       done += 1;
