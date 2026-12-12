@@ -25,6 +25,9 @@ class FakeShopify:
                      for sku, p in self.products.items() if sku in wanted]
             nodes.append({"sku": "ABCDEFGH", "product": {"id": "gid://shopify/Product/999"}})   # not an exact match
             return {"productVariants": {"nodes": nodes}}
+        if query == sl.LOCATIONS:
+            return {"locations": {"nodes": [{"id": "gid://shopify/Location/1", "name": "Warehouse", "fulfillsOnlineOrders": False},
+                                            {"id": "gid://shopify/Location/2", "name": "Shop", "fulfillsOnlineOrders": True}]}}
         if query == sl.PRODUCT_SET:
             sku = variables["input"]["title"]
             product = {"id": f"gid://shopify/Product/{100 + len(self.products)}", "title": sku, "status": "DRAFT",
@@ -40,6 +43,8 @@ def ready(ids):
 
 class ListingTests(unittest.TestCase):
     def setUp(self):
+        sl._location_id = None
+        self.addCleanup(setattr, sl, "_location_id", None)
         patcher = patch.object(sl, "admin_product_url", lambda pid: f"https://admin/{pid.rsplit('/', 1)[-1]}")
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -53,6 +58,9 @@ class ListingTests(unittest.TestCase):
         self.assertEqual(sent["title"], "AB12CD3")
         self.assertEqual(sent["status"], "DRAFT")
         self.assertEqual(sent["variants"][0]["sku"], "AB12CD3")
+        self.assertEqual(sent["variants"][0]["inventoryItem"], {"tracked": True})          # track quantity
+        self.assertEqual(sent["variants"][0]["inventoryQuantities"],
+                         [{"locationId": "gid://shopify/Location/2", "name": "available", "quantity": 1}])
         self.assertEqual(sent["files"], [{"id": i} for i in IDS])        # same order as chosen
 
     def test_existing_sku_stops(self):
@@ -105,6 +113,8 @@ class ListingTests(unittest.TestCase):
 
 class RouteTests(unittest.TestCase):
     def setUp(self):
+        sl._location_id = None
+        self.addCleanup(setattr, sl, "_location_id", None)
         from luxury_app.routes.shopify_files import register
         self.app = Flask(__name__)
         self.app.secret_key = "t"

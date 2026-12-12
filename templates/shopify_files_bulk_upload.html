@@ -65,9 +65,9 @@
       {{ "Also create Shopify products (grouped by QR code)" if management_ui else "同时创建 Shopify 商品（按二维码分组）" }}</label>
     <div class="muted">
       {% if management_ui %}
-        For each bag: its product photos first, then a photo of its QR tag. The QR photo is not uploaded. Each group becomes a draft product with its photos in order; title and SKU = the SKU. If any SKU is already on Shopify, nothing is uploaded.
+        For each bag: its product photos first, then a photo of its QR tag. The QR photo is not uploaded. Each group becomes a draft product with its photos in order; title and SKU = the SKU; quantity tracked, 1 available. If any SKU is already on Shopify, nothing is uploaded.
       {% else %}
-        每个包：先放它的商品图，最后一张是它的二维码照片。二维码照片本身不上传；每组图按顺序建成一个<b>草稿</b>商品，标题和 SKU 都填这个 SKU。只要有一个 SKU 已经在 Shopify 上出现过，就提醒并停止，不上传。
+        每个包：先放它的商品图，最后一张是它的二维码照片。二维码照片本身不上传；每组图按顺序建成一个<b>草稿</b>商品，标题和 SKU 都填这个 SKU，勾选追踪库存、库存 1。只要有一个 SKU 已经在 Shopify 上出现过，就提醒并停止，不上传。
       {% endif %}
     </div>
   </div>

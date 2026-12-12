@@ -297,7 +297,7 @@ FEATURES: Tuple[Feature, ...] = (
         modules=("routes/shopify_files.py", "shopify_files.py", "shopify_listings.py",
                  "templates/shopify_files_bulk_upload.html"),
         about="Upload many images to Shopify Files at once, in order. Optional: each bag's photos followed by its "
-              "QR tag photo create a draft product per bag (title and SKU = the SKU)."),
+              "QR tag photo create a draft product per bag (title and SKU = the SKU, stock tracked, 1 available)."),
     Feature(
         key="photo_backgrounds", site=TOOLS, roles=(ADMIN,), register=_photo_backgrounds,
         # order 25: first on the tools site, so opening tools.bagradar.com lands here (not on a camera page)

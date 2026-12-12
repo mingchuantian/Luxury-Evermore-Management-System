@@ -5,6 +5,7 @@ reads the QR codes, uploads the bag photos to Shopify Files as usual (in order),
 to create one product per bag:
 
     title = SKU, the single variant's SKU = SKU, status = DRAFT,
+    stock tracked, 1 available at the shop's location (the one that fulfils online orders),
     images = that bag's photos, in the order they were chosen (the QR photo itself is not uploaded).
 
 By the shop's workflow a bag uploaded this way has never been on Shopify, so an existing product with
@@ -33,6 +34,12 @@ query ListingSkus($q: String!) {
   productVariants(first: 100, query: $q) {
     nodes { sku product { id title status createdAt } }
   }
+}
+"""
+
+LOCATIONS = """
+query ListingLocations {
+  locations(first: 20, includeInactive: false) { nodes { id name fulfillsOnlineOrders } }
 }
 """
 
@@ -87,6 +94,23 @@ def existing_products(skus: Iterable[str], gql=None) -> Dict[str, Dict[str, Any]
     return found
 
 
+_location_id = None
+
+
+def stock_location(gql=None) -> str:
+    """Where the new bag's 1 piece is stocked: the active location that fulfils online orders
+    (the shop has one: International Plaza). Looked up once per process."""
+    global _location_id
+    if _location_id:
+        return _location_id
+    nodes = ((gql or shopify_gql)(LOCATIONS, {}).get("locations") or {}).get("nodes") or []
+    online = [n for n in nodes if n.get("fulfillsOnlineOrders")] or nodes
+    if not online:
+        raise ListingError("Shopify 上找不到库存地点")
+    _location_id = online[0]["id"]
+    return _location_id
+
+
 def _made_by_our_earlier_try(sku: str, product: Dict[str, Any]) -> bool:
     """On a retry after a lost answer: is this the product our first try created?"""
     try:
@@ -131,11 +155,14 @@ def create_listing(sku: Any, file_ids: Any, retry: bool = False, gql=None, statu
         raise DuplicateSku(sku, existing)
 
     _wait_until_ready(ids, statuses=statuses, sleep=sleep)
+    location = stock_location(gql)
     data = gql(PRODUCT_SET, {"input": {
         "title": sku,
         "status": "DRAFT",
         "productOptions": [{"name": "Title", "values": [{"name": "Default Title"}]}],
-        "variants": [{"optionValues": [{"optionName": "Title", "name": "Default Title"}], "sku": sku}],
+        "variants": [{"optionValues": [{"optionName": "Title", "name": "Default Title"}], "sku": sku,
+                      "inventoryItem": {"tracked": True},
+                      "inventoryQuantities": [{"locationId": location, "name": "available", "quantity": 1}]}],
         "files": [{"id": fid} for fid in ids],
     }})
     payload = data.get("productSet") or {}
