@@ -57,7 +57,7 @@ class SingleSiteTests(unittest.TestCase):
     def test_menus_match_the_old_hand_written_ones(self):
         hrefs = lambda role: [l["title"] for l in registry.nav_links(registry.CORE, role, split=False)]
         self.assertEqual(hrefs("Admin"), [
-            "仪表盘", "库存列表", "QR查链接", "扫码拍照", "批量上身图", "盘查库存", "批量图传Shopify",
+            "仪表盘", "库存列表", "批量换首图背景", "QR查链接", "扫码拍照", "批量上身图", "盘查库存", "批量图传Shopify",
             "Instagram 上新", "生成 Telegram 图", "客人预约", "客服工作台", "客服消息接入", "Shopify库存更新",
             "URL重定向管理", "新增收货", "新增寄卖", "数据分析", "Claude新增分析", "操作历史", "随记",
             "Management付款", "账号管理"])
@@ -149,6 +149,14 @@ class SplitTests(unittest.TestCase):
             tools_login(client, user)
             for path, status in pages.items():
                 self.assertEqual(client.get(path, base_url=TOOLS).status_code, status, (user, path))
+
+    def test_tools_home_opens_the_first_tool_of_the_role(self):
+        tools_login(self.client, "boss")
+        self.assertEqual(self.client.get("/", base_url=TOOLS).headers["Location"], "/photo-backgrounds")
+        staff = self.app.test_client()
+        tools_login(staff, "staff")
+        self.assertEqual(staff.get("/", base_url=TOOLS).headers["Location"], "/qr-check")
+        self.assertEqual(staff.get("/photo-backgrounds", base_url=TOOLS).status_code, 403)
 
     def test_wrong_password_and_menus(self):
         r = tools_login(self.client, "boss", password="nope")

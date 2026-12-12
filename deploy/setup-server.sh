@@ -4,8 +4,9 @@
 #   cd <project folder> && bash deploy/setup-server.sh
 #
 # 1. swap file (the server has 1.6 GB RAM and no swap; building the container needs headroom)
-# 2. Docker + docker compose
-# 3. HTTPS certificate: adds tools.bagradar.com to the bagradar.com certificate once its DNS points here
+# 2. Docker + docker compose, nginx, certbot (whatever is missing — works on a brand-new Ubuntu server too)
+# 3. HTTPS certificate for bagradar.com / www / tools: creates it on a new server, or adds the names
+#    that are missing once their DNS points here
 # 4. nginx: installs deploy/nginx/bagradar.conf (backs up the old files first; restores them if nginx rejects it)
 # 5. switches from the old `python3 start_debug.py` to Docker (asks first)
 #
@@ -29,31 +30,50 @@ else
 fi
 
 # ------------------------------------------------------------------ 2. Docker
-say "2/5 Docker"
-if ! sudo docker compose version >/dev/null 2>&1; then
-    sudo apt-get update -qq
-    sudo apt-get install -y -qq docker.io docker-compose-v2
-    sudo systemctl enable --now docker
+say "2/5 Docker、nginx、certbot"
+MISSING=""
+sudo docker compose version >/dev/null 2>&1 || MISSING="$MISSING docker.io docker-compose-v2"
+command -v nginx >/dev/null 2>&1 || MISSING="$MISSING nginx"
+command -v certbot >/dev/null 2>&1 || MISSING="$MISSING certbot python3-certbot-nginx"
+if [ -n "$MISSING" ]; then
+    # noninteractive + NEEDRESTART_MODE=a: no "Which services should be restarted?" dialog
+    sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+    # shellcheck disable=SC2086
+    sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y -qq $MISSING
 fi
+sudo systemctl enable --now docker nginx >/dev/null 2>&1 || true
 sudo docker compose version
 
 # ------------------------------------------------------------------ 3. certificate
 say "3/5 HTTPS 证书"
-# tools.bagradar.com must point to the same server as bagradar.com before a certificate can be issued.
-SERVER_IP="$(getent ahostsv4 bagradar.com | awk 'NR==1{print $1}' || true)"
-TOOLS_IP="$(getent ahostsv4 tools.bagradar.com | awk 'NR==1{print $1}' || true)"
+# A name can only be put on the certificate once its DNS points to this server.
+THIS_IP="$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null \
+           || curl -fsS --max-time 5 https://ifconfig.me 2>/dev/null || true)"   # this server's public IP
 CERT_INFO="$(sudo certbot certificates 2>/dev/null | grep -A6 'Certificate Name: bagradar.com$' || true)"
-if echo "$CERT_INFO" | grep -q 'tools.bagradar.com'; then
-    echo "证书已包含 tools.bagradar.com，跳过"
-elif [ -n "$SERVER_IP" ] && [ "$TOOLS_IP" = "$SERVER_IP" ]; then
-    DOMAINS="$(echo "$CERT_INFO" | sed -n 's/.*Domains: //p')"
-    [ -n "$DOMAINS" ] || DOMAINS="bagradar.com"
-    ARGS=""; for d in $DOMAINS tools.bagradar.com; do ARGS="$ARGS -d $d"; done
-    # certonly: certbot only fetches the certificate; it never edits our nginx files.
-    sudo certbot certonly --nginx --cert-name bagradar.com --expand --non-interactive $ARGS
+HAVE="$(echo "$CERT_INFO" | sed -n 's/.*Domains: //p')"
+WANT=""
+for d in bagradar.com www.bagradar.com tools.bagradar.com; do
+    ip="$(getent ahostsv4 "$d" | awk 'NR==1{print $1}' || true)"
+    if echo " $HAVE " | grep -q " $d "; then
+        WANT="$WANT $d"                                   # already on the certificate: keep it
+    elif [ -n "$THIS_IP" ] && [ "$ip" = "$THIS_IP" ]; then
+        WANT="$WANT $d"                                   # points here: add it
+    else
+        echo "跳过 $d：还没解析到这台服务器（解析到 ${ip:-无}，本机 ${THIS_IP:-未知}）。DNS 生效后再运行一次本脚本。"
+    fi
+done
+if [ -z "$WANT" ]; then
+    echo "没有可以申请证书的域名。先把 bagradar.com 解析到这台服务器，再运行一次本脚本。"
+    exit 1
+fi
+if [ "$(echo $WANT | tr ' ' '\n' | sort | tr '\n' ' ')" = "$(echo $HAVE | tr ' ' '\n' | sort | tr '\n' ' ')" ]; then
+    echo "证书已包含：$HAVE"
 else
-    echo "tools.bagradar.com 还没有解析到这台服务器（解析到：${TOOLS_IP:-无}，本机：${SERVER_IP:-未知}）。"
-    echo "先在域名后台加一条 A 记录 tools → ${SERVER_IP:-本机 IP}，等几分钟后再运行一次本脚本。其它步骤照常进行。"
+    ARGS=""; for d in $WANT; do ARGS="$ARGS -d $d"; done
+    # certonly: certbot only fetches the certificate; it never edits our nginx files.
+    # shellcheck disable=SC2086
+    sudo certbot certonly --nginx --cert-name bagradar.com --expand --non-interactive --agree-tos \
+        --register-unsafely-without-email $ARGS
 fi
 
 # ------------------------------------------------------------------ 4. nginx
@@ -86,7 +106,7 @@ if [ -n "$OLD_PIDS" ]; then
     echo "旧的程序正在运行（进程 $OLD_PIDS）。切换时网站会停 1–3 分钟。"
     read -r -p "现在停掉旧程序、改用 Docker？[y/N] " answer
     [ "${answer:-N}" = "y" ] || [ "${answer:-N}" = "Y" ] || { echo "没有切换。准备好后再运行一次本脚本。"; exit 0; }
-    sudo docker compose build                    # build first, so the site is down only for the restart
+    COMPOSE_BAKE=false sudo -E docker compose build   # build first, so the site is down only for the restart
     kill $OLD_PIDS || sudo kill $OLD_PIDS
     sleep 3
 fi

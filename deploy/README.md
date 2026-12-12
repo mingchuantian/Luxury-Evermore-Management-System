@@ -37,6 +37,17 @@ bash deploy/deploy.sh
 
 不加第 4 步，系统就照旧是一个站（所有功能都在 bagradar.com），其它都已经是新方式。
 
+## 换一台服务器
+
+1. 新服务器（Ubuntu 22.04 或更新）上 `git clone https://github.com/mingchuantian/Luxury-Evermore-Management-System.git`
+2. 把你保存的 `.env` 放进项目文件夹
+3. MongoDB Atlas → Network Access 里加上新服务器的 IP（不加的话程序连不上数据库）
+4. 域名后台把 `@` 和 `tools` 两条 A 记录改成新服务器的 IP，等几分钟生效
+5. `bash deploy/setup-server.sh`（会自动装 Docker、nginx、证书，并启动程序）
+6. 旧服务器：`sudo docker compose down` 停掉
+
+WhatsApp 插件、Meta 推送、Shopify、OSS 都是按域名或密钥连接的，不用改。
+
 ## 常用
 
 | 想做什么 | 命令 |

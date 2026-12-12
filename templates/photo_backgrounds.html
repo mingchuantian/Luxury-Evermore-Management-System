@@ -1,0 +1,200 @@
+{% extends "layout.html" %}
+{% block content %}
+{# 批量换首图背景 — routes: luxury_app/routes/photo_backgrounds.py, logic: luxury_app/photo_backgrounds.py #}
+<style>
+  .pb-bar { display:flex; flex-wrap:wrap; gap:10px 14px; align-items:flex-end; padding:12px 14px; background:var(--surface);
+            border:1px solid var(--border); border-radius:8px; }
+  .pb-bar label { display:block; font-size:12px; color:var(--muted); margin-bottom:3px; }
+  .pb-bar select, .pb-bar input { width:auto; min-width:120px; }
+  .pb-bar input[type=search] { min-width:240px; }
+  .pb-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:12px; margin:14px 0 90px; }
+  .pb-card { position:relative; background:var(--surface); border:1px solid var(--border); border-radius:8px; overflow:hidden;
+             display:flex; flex-direction:column; }
+  .pb-card.sel { border-color:var(--primary); box-shadow:0 0 0 2px var(--primary); }
+  .pb-thumb { display:block; width:100%; aspect-ratio:4/5; object-fit:cover; background:#eceae6; cursor:pointer; }
+  .pb-check { position:absolute; top:8px; left:8px; width:22px; height:22px; accent-color:var(--primary); cursor:pointer; }
+  .pb-body { padding:8px 10px 10px; display:flex; flex-direction:column; gap:5px; flex:1; }
+  .pb-title { font-size:13px; line-height:1.35; color:var(--text); display:-webkit-box; -webkit-line-clamp:2;
+              -webkit-box-orient:vertical; overflow:hidden; }
+  .pb-meta { display:flex; flex-wrap:wrap; gap:4px; font-size:11px; }
+  .pb-chip { padding:1px 7px; border-radius:9px; background:#eef0f2; color:#41474a; white-space:nowrap; }
+  .pb-chip.on { background:#e5f3e9; color:#245b37; } .pb-chip.off { background:#f6ecec; color:#8a2f2f; }
+  .pb-actions { display:flex; gap:6px; margin-top:auto; padding-top:4px; }
+  .pb-actions button, .pb-actions a { flex:1; font-size:12px; padding:5px 6px; text-align:center; }
+  .pb-link { background:#fff; color:var(--primary); border:1px solid var(--border-strong); border-radius:5px; text-decoration:none;
+             cursor:pointer; font:inherit; }
+  .pb-more { display:block; margin:0 auto 100px; }
+  .pb-tray { position:fixed; left:0; right:0; bottom:0; z-index:20; background:#1f2325; color:#fff; padding:10px 18px;
+             display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; box-shadow:0 -2px 10px rgba(0,0,0,.15); }
+  .pb-tray .btn { background:#fff; color:#1f2325; border-color:#fff; }
+  .pb-tray .ghost { background:transparent; color:#fff; border:1px solid #6b7275; border-radius:5px; padding:6px 10px; cursor:pointer; font:inherit; }
+  .pb-tray label { color:#fff; font-weight:400; font-size:14px; display:inline-flex; gap:5px; align-items:center; }
+  .pb-tray input { width:auto; }
+  .pb-modal { position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:30; display:flex; align-items:flex-start;
+              justify-content:center; overflow:auto; padding:24px 12px; }
+  .pb-sheet { background:#fff; border-radius:10px; max-width:980px; width:100%; padding:16px 18px 20px; }
+  .pb-sheet h3 { margin:0 0 4px; font-size:17px; }
+  .pb-photos { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:10px; margin-top:12px; }
+  .pb-photo { border:1px solid var(--border); border-radius:6px; overflow:hidden; font-size:12px; }
+  .pb-photo img { display:block; width:100%; aspect-ratio:4/5; object-fit:cover; background:#eceae6; }
+  .pb-photo div { padding:5px 7px; display:flex; justify-content:space-between; gap:6px; align-items:center; }
+  .pb-modal[hidden], .pb-tray[hidden], .pb-more[hidden], .pb-empty[hidden] { display:none; }
+  .pb-empty { padding:40px 0; text-align:center; color:var(--muted); }
+  @media (max-width:720px) { .pb-grid { grid-template-columns:repeat(2, minmax(0,1fr)); } .pb-bar input[type=search] { min-width:0; width:100%; } }
+</style>
+
+<h2>批量换首图背景</h2>
+<p class="muted">网站上的商品和它们的全部图片。勾选要换背景的商品，下载后在电脑上处理。下载的都是当初上传到 Shopify 的原文件，不压缩、不转格式。
+一次最多 {{ max_per_zip }} 件；压缩包里每件商品一个文件夹，另附 manifest.csv（每张图的 SKU、标题、状态、顺序）。</p>
+
+<form class="pb-bar" id="pb-filter">
+  <div><label for="pb-status">网站状态</label>
+    <select id="pb-status" name="status">
+      <option value="active" selected>在售</option><option value="draft">草稿</option>
+      <option value="archived">归档</option><option value="all">全部</option>
+    </select></div>
+  <div style="flex:1;"><label for="pb-q">搜索（SKU 或标题关键词）</label>
+    <input id="pb-q" name="q" type="search" placeholder="例如 K52J6PE 或 Lindy"></div>
+  <div><button class="btn" type="submit">查找</button></div>
+  <div class="muted" id="pb-count" style="align-self:center;"></div>
+</form>
+
+<div class="pb-grid" id="pb-grid"></div>
+<p id="pb-empty" class="pb-empty" hidden>没有找到商品</p>
+<button class="btn pb-more" id="pb-more" hidden>加载更多</button>
+
+<div class="pb-tray" id="pb-tray" hidden>
+  <strong id="pb-picked">已选 0 件</strong>
+  <button type="button" class="ghost" id="pb-all">全选已显示</button>
+  <button type="button" class="ghost" id="pb-clear">清空</button>
+  <label><input type="radio" name="pb-first" value="0" checked> 全部图片</label>
+  <label><input type="radio" name="pb-first" value="1"> 只要首图</label>
+  <button type="button" class="btn" id="pb-download">下载所选</button>
+</div>
+
+<form id="pb-zip" method="post" action="/photo-backgrounds/zip" hidden>
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <input type="hidden" name="ids"><input type="hidden" name="first">
+</form>
+
+<div class="pb-modal" id="pb-modal" hidden><div class="pb-sheet" id="pb-sheet"></div></div>
+
+<script>
+(() => {
+  const MAX = {{ max_per_zip }};
+  const grid = document.getElementById("pb-grid"), more = document.getElementById("pb-more");
+  const picked = new Map();                 // id -> title (kept while you search and page)
+  const shown = new Map();                  // id -> product row
+  let cursor = null, query = {status: "active", q: ""};
+
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const el = (tag, cls, html) => { const n = document.createElement(tag); if (cls) n.className = cls; if (html != null) n.innerHTML = html; return n; };
+  const statusChip = (p) => `<span class="pb-chip ${p.status === "ACTIVE" ? "on" : "off"}">网站：${esc(p.status_zh)}</span>`;
+  const stockChip = (p) => p.inventory == null ? "" : `<span class="pb-chip ${p.inventory > 0 ? "" : "off"}">库存 ${p.inventory}</span>`;
+  const sysChip = (p) => p.system_status ? `<span class="pb-chip">系统：${esc(p.system_status)}</span>` : `<span class="pb-chip">系统：无记录</span>`;
+  const label = (p) => p.sku || p.handle;
+
+  function refreshTray() {
+    document.getElementById("pb-tray").hidden = picked.size === 0;
+    document.getElementById("pb-picked").textContent = `已选 ${picked.size} 件` + (picked.size > MAX ? `（一次最多 ${MAX} 件）` : "");
+  }
+
+  function card(p) {
+    const c = el("div", "pb-card" + (picked.has(p.id) ? " sel" : ""));
+    c.innerHTML = `
+      <input type="checkbox" class="pb-check" ${picked.has(p.id) ? "checked" : ""} aria-label="选择">
+      <img class="pb-thumb" loading="lazy" src="${esc(p.thumb)}" alt="" title="看全部图片">
+      <div class="pb-body">
+        <div class="pb-title" title="${esc(p.title)}">${esc(p.title)}</div>
+        <div class="muted">${esc(label(p))} · ${p.image_count} 张图</div>
+        <div class="pb-meta">${statusChip(p)}${stockChip(p)}${sysChip(p)}</div>
+        <div class="pb-actions">
+          <button type="button" class="pb-link" data-open>看全部图</button>
+          <a class="pb-link" href="/photo-backgrounds/p/${p.id}/zip">下载这件</a>
+        </div>
+      </div>`;
+    const box = c.querySelector(".pb-check");
+    box.addEventListener("change", () => {
+      if (box.checked) picked.set(p.id, p.title); else picked.delete(p.id);
+      c.classList.toggle("sel", box.checked); refreshTray();
+    });
+    c.querySelector(".pb-thumb").addEventListener("click", () => openProduct(p.id));
+    c.querySelector("[data-open]").addEventListener("click", () => openProduct(p.id));
+    return c;
+  }
+
+  async function load(reset) {
+    if (reset) { grid.innerHTML = ""; shown.clear(); cursor = null; }
+    more.disabled = true; more.textContent = "加载中…"; more.hidden = false;
+    const params = new URLSearchParams({status: query.status, q: query.q});
+    if (cursor) params.set("after", cursor);
+    try {
+      const data = await fetch("/photo-backgrounds/api/products?" + params, {headers: {Accept: "application/json"}}).then((r) => r.json());
+      if (!data.ok) throw new Error(data.message || "出错了");
+      data.products.forEach((p) => { shown.set(p.id, p); grid.append(card(p)); });
+      cursor = data.next;
+      document.getElementById("pb-empty").hidden = shown.size > 0;
+      document.getElementById("pb-count").textContent = shown.size ? `已显示 ${shown.size} 件${cursor ? "，还有更多" : ""}（最近更新的在前）` : "";
+      more.hidden = !cursor; more.textContent = "加载更多";
+    } catch (err) {
+      more.hidden = false; more.textContent = "加载失败，点这里重试"; alertBox(err.message);
+    } finally { more.disabled = false; }
+  }
+
+  function alertBox(message) {
+    const n = el("div", "msg error", esc(message)); grid.before(n); setTimeout(() => n.remove(), 6000);
+  }
+
+  async function openProduct(id) {
+    const modal = document.getElementById("pb-modal"), sheet = document.getElementById("pb-sheet");
+    sheet.innerHTML = `<p class="muted">读取中…</p>`; modal.hidden = false;
+    const data = await fetch(`/photo-backgrounds/api/products/${id}`, {headers: {Accept: "application/json"}}).then((r) => r.json()).catch(() => ({ok: false}));
+    if (!data.ok) { sheet.innerHTML = `<p>${esc(data.message || "读取失败")}</p><button class="btn" data-close>关闭</button>`; sheet.querySelector("[data-close]").onclick = () => modal.hidden = true; return; }
+    const p = data.product;
+    sheet.innerHTML = `
+      <div style="display:flex; justify-content:space-between; gap:10px; align-items:flex-start;">
+        <div><h3>${esc(p.title)}</h3>
+          <div class="pb-meta">${statusChip(p)}${stockChip(p)}${sysChip(p)}<span class="pb-chip">${esc(label(p))}</span>
+          ${p.admin_url ? `<a class="pb-chip" href="${esc(p.admin_url)}" target="_blank" rel="noopener">Shopify 后台 ↗</a>` : ""}</div></div>
+        <button type="button" class="btn" data-close>关闭</button>
+      </div>
+      <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
+        <a class="btn" href="/photo-backgrounds/p/${p.id}/zip">下载全部 ${p.images.length} 张原图</a>
+        <a class="pb-link" style="padding:8px 10px;" href="/photo-backgrounds/p/${p.id}/img/1">只下载首图</a>
+      </div>
+      <div class="pb-photos">${p.images.map((im) => `
+        <div class="pb-photo"><img loading="lazy" src="${esc(im.thumb)}" alt="">
+          <div><span>${im.index === 1 ? "<b>首图</b>" : "第 " + im.index + " 张"} · ${im.width}×${im.height}${im.file_size ? " · " + (im.file_size / 1048576).toFixed(1) + " MB" : ""}</span>
+          <a href="/photo-backgrounds/p/${p.id}/img/${im.index}" title="${esc(im.file_name)}">下载</a></div></div>`).join("") || `<p class="muted">网站上没有图片</p>`}
+      </div>`;
+    sheet.querySelector("[data-close]").onclick = () => modal.hidden = true;
+  }
+  document.getElementById("pb-modal").addEventListener("click", (e) => { if (e.target.id === "pb-modal") e.currentTarget.hidden = true; });
+
+  document.getElementById("pb-filter").addEventListener("submit", (e) => {
+    e.preventDefault();
+    query = {status: document.getElementById("pb-status").value, q: document.getElementById("pb-q").value.trim()};
+    load(true);
+  });
+  document.getElementById("pb-status").addEventListener("change", () => document.getElementById("pb-filter").requestSubmit());
+  more.addEventListener("click", () => load(false));
+  document.getElementById("pb-all").addEventListener("click", () => {
+    shown.forEach((p, id) => picked.set(id, p.title));
+    grid.querySelectorAll(".pb-card").forEach((c) => { c.classList.add("sel"); c.querySelector(".pb-check").checked = true; });
+    refreshTray();
+  });
+  document.getElementById("pb-clear").addEventListener("click", () => {
+    picked.clear();
+    grid.querySelectorAll(".pb-card").forEach((c) => { c.classList.remove("sel"); c.querySelector(".pb-check").checked = false; });
+    refreshTray();
+  });
+  document.getElementById("pb-download").addEventListener("click", () => {
+    const form = document.getElementById("pb-zip");
+    form.ids.value = Array.from(picked.keys()).slice(0, MAX).join(",");
+    form.first.value = document.querySelector("input[name=pb-first]:checked").value;
+    form.submit();
+  });
+  load(true);
+})();
+</script>
+{% endblock %}

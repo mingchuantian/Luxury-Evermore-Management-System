@@ -13,6 +13,7 @@ say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 DOCKER="docker"
 docker info >/dev/null 2>&1 || DOCKER="sudo docker"
 DC="$DOCKER compose"
+export COMPOSE_BAKE=false            # plain builder (no "buildx isn't installed" warning)
 [ -f .env ] || { echo "找不到 .env，停止。"; exit 1; }
 
 if [ "${1:-}" != "--no-pull" ]; then
@@ -34,7 +35,7 @@ $DC up -d --remove-orphans
 
 say "4/4 检查网站"
 for _ in $(seq 1 45); do
-    if curl -fsS -o /dev/null --max-time 5 http://127.0.0.1:5001/login; then
+    if curl -fs -o /dev/null --max-time 5 http://127.0.0.1:5001/login 2>/dev/null; then
         echo "网站正常 ✓"
         $DC ps
         $DOCKER image prune -f >/dev/null 2>&1 || true      # drop old builds (disk space)

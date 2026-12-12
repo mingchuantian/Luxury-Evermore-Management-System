@@ -158,6 +158,11 @@ def _shopify_files(app, d):
     register(app)
 
 
+def _photo_backgrounds(app, d):
+    from ..routes.photo_backgrounds import register
+    register(app, d.real_items)            # only reads each SKU's status
+
+
 def _ig_images(app, d):
     from ..routes.ig_images import register
     register(app)
@@ -291,6 +296,14 @@ FEATURES: Tuple[Feature, ...] = (
         paths=("/shopify/files",),
         modules=("routes/shopify_files.py", "shopify_files.py", "templates/shopify_files_bulk_upload.html"),
         about="Upload many images to Shopify Files at once."),
+    Feature(
+        key="photo_backgrounds", site=TOOLS, roles=(ADMIN,), register=_photo_backgrounds,
+        # order 25: first on the tools site, so opening tools.bagradar.com lands here (not on a camera page)
+        links=(NavLink("批量换首图背景", "/photo-backgrounds", 25),), paths=("/photo-backgrounds",),
+        modules=("routes/photo_backgrounds.py", "photo_backgrounds.py", "templates/photo_backgrounds.html"),
+        about="Lists website products (status, stock, system status, photos) and downloads their photos as the "
+              "original uploaded files — to redo old or white first-photo backgrounds on a computer. "
+              "Streams from Shopify; stores nothing."),
     Feature(
         key="ig_images", site=TOOLS, roles=ALL, register=_ig_images,
         links=(NavLink("Instagram 上新", "/ig-images", 80, title_en="Instagram Listing"),), paths=("/ig-images",),
